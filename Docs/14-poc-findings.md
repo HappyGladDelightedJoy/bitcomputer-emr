@@ -1,9 +1,9 @@
 # PoC 가 드러낸 것
 
 2026-09-01, EKS 위에 전체 스택을 실제로 올려 본 결과. 설계 문서
-`09`~`13` 에서 **고쳐야 할 아홉 곳**을 여기 모으고, 각 문서에는 링크만 건다.
+`09`~`13` 에서 **고쳐야 할 열두 곳**을 여기 모으고, 각 문서에는 링크만 건다.
 
-**아홉 중 여섯이 "실패했는데 성공처럼 보이는" 부류다.** 파드는 Running 이고,
+**열둘 중 일곱이 "실패했는데 성공처럼 보이는" 부류다.** 파드는 Running 이고,
 스크립트는 종료 코드 0 을 내고, 콘솔은 초록인데 결과가 틀린 것들이다. PoC 를
 돌리지 않았다면 전부 배포 당일에 나왔을 것이다.
 
@@ -255,6 +255,115 @@ b. Job 이름을 출력 CSV 가 아니라 입력(엑셀) 해시로 정한다  �
 ```
 
 **a 를 권한다.** b 는 ETL 로직이 바뀌어도 같은 sha 가 나와 재적재를 건너뛴다.
+
+---
+
+## 10. ArangoDB 벡터 인덱스가 꺼진 채로 돌았다
+
+**해당 문서:** `09`, `11 §4`, `12 §80`
+
+문서가 "`xray_graph_db` — X-ray 그래프, 벡터 인덱스 dim=1024 cosine" 이라고만
+적었다. **그 인덱스를 쓰려면 `arangod` 를 특정 플래그로 띄워야 한다는 것을 안
+적었다.**
+
+```yaml
+# compose 에는 있다
+command: ["arangod", "--experimental-vector-index"]
+```
+
+K8s 매니페스트를 쓰면서 이 플래그를 빠뜨렸고, 그 결과가 또 이 부류였다.
+
+```
+시딩          202건 등록 성공
+POST /infer   200 OK
+유사도 검색     결과를 낸다
+```
+
+**전부 정상으로 보인다.** 실제로는 이렇게 내려가 있었다.
+
+```
+WARNING app.db.repositories: Vector AQL not supported
+  ([HTTP 400][ERR 1540] usage of unknown function 'APPROX_NEAR_COSINE()');
+  falling back to brute-force cosine
+```
+
+그리고 스키마 초기화 때도 이미 말하고 있었다.
+
+```
+{'field': 'globalErrorEmbedding', 'status': 'unsupported',
+ 'error': 'vector index feature is not enabled.'}
+```
+
+**앱은 정직하다.** 조용히 속이지 않고 경고를 남기고 brute-force 로 내려간다.
+문제는 그 경고가 **로그에만 있고 응답에는 없다**는 것이다. 202건 규모에서는
+성능 차이가 눈에 띄지 않아 **화면으로는 절대 잡을 수 없다.**
+
+플래그를 넣고 확인했다.
+
+```
+[init] ensure vector indexes
+[done] vector_supported=True
+   globalErrorEmbedding     created
+   leftLungErrorEmbedding   created
+   rightLungErrorEmbedding  created
+   heartErrorEmbedding      created
+```
+
+**문서에 넣을 것:** ArangoDB 를 어디에 띄우든 `--experimental-vector-index` 가
+필요하다. 그리고 **기동 로그의 `vector_supported` 를 배포 확인 항목에 넣는다** —
+이것이 참인지 보지 않으면 성능이 조용히 나빠진 상태로 운영된다.
+
+---
+
+## 11. 레포를 옮길 때 CI 시크릿이 조건을 잃는다
+
+**해당 문서:** `12 §72`
+
+org 레포로 옮기며 시크릿 넷을 새로 넣었는데 `JWT_SECRET` 이 64바이트 미만이었다.
+`compose e2e` 와 `dr stack` 이 둘 다 기동에서 죽었다.
+
+```
+jwt.secret 이 너무 짧습니다. HS512 서명에는 최소 64바이트가 필요합니다.
+```
+
+**부팅 시 검증이 있어서 즉시 드러났다** — 이건 잘 만들어진 쪽이다. 검증이
+없었다면 서명이 약한 채로 돌았을 것이다.
+
+**문서에 넣을 것:** 시크릿에 형식 요건이 있는 것은 이름 옆에 적는다.
+
+```
+JWT_SECRET   base64, 64바이트 이상 (HS512).  `openssl rand -base64 64`
+```
+
+이름만 나열한 목록으로는 옮길 때 조건이 함께 가지 않는다.
+
+---
+
+## 12. public 엔드포인트는 IP 가 바뀌면 끊긴다 — private 이 오히려 안정적이다
+
+**해당 문서:** `11 §EKS`, `12 §20`
+
+PoC 라 `publicAccessCIDRs` 를 내 IP `/32` 로 좁혀 열었다. **작업 중에 그 IP 가
+바뀌어 `kubectl` 이 통째로 끊겼다.**
+
+```
+183.98.203.16  →  14.63.9.229
+Unable to connect to the server: dial tcp 3.39.79.84:443: i/o timeout
+```
+
+`aws eks update-cluster-config` 로 갱신해야 다시 붙는다. 클러스터 설정 변경이라
+반영에도 시간이 걸린다.
+
+**이것이 목표 형상을 뒷받침한다.** private-only + Bastion + SSM 이면 이 문제가
+없다 — 접근 경로가 IP 에 묶여 있지 않다. PoC 에서 "디버깅이 3배 느려진다"는
+이유로 미룬 방식이 **운영에서는 오히려 덜 끊긴다.**
+
+문서에 넣을 것: public 엔드포인트를 임시로 쓸 때는 **IP 변경 시 복구 명령**을
+함께 적어 둔다.
+
+```bash
+aws eks update-cluster-config --name <cluster> --region <region>   --resources-vpc-config publicAccessCidrs=$(curl -s https://checkip.amazonaws.com)/32,endpointPublicAccess=true,endpointPrivateAccess=true
+```
 
 ---
 
