@@ -8,6 +8,10 @@
 > 이 문서는 구현 코드가 아니라 **설계 결정 체크리스트**다. 각 모듈을 시작하기 전에
 > 해당 항목을 확정하고, 선택 근거를 최종 구축 문서에 남긴다.
 
+> **2026-09-01 PoC 결과가 아홉 곳을 뒤집었다.** 아래 항목 중 §25(Target Type),
+> §66(MQ 포트), §RDS-2(마스터 사용자), §81(SQUID), 데이터 적재 절에 그 표시가
+> 있다. 전체 목록은 [14-poc-findings.md](14-poc-findings.md) 다.
+
 **설계 근거는 별도 문서에 있다.** 이 체크리스트는 "무엇을 정했나"이고, "왜 그렇게
 정했나"는 [11-target-architecture.md](11-target-architecture.md) 를 본다. 현재
 상태 실측은 [09](09-current-infrastructure.md), 이전 결정 이력은
@@ -399,6 +403,14 @@ EKS 보다 Terraform 네트워크를 먼저 삭제하면 ENI, Load Balancer, 보
 
 - [x] `ip` — EKS Pod 직접 등록
 
+> **명시하지 않으면 `instance` 로 추론되고 ALB 가 아예 안 생긴다.** 우리 Service 는
+> 전부 ClusterIP 라 `TargetGroup port is empty. When using Instance targets, your
+> service must be of type 'NodePort' or 'LoadBalancer'` 로 멈춘다.
+>
+> `TargetGroupConfiguration` CRD 를 따로 만들고 `LoadBalancerConfiguration` 의
+> `defaultTargetGroupConfiguration: { name: ... }` 으로 참조한다 - 문자열이 아니라
+> 객체다. [14-poc-findings.md](14-poc-findings.md) §3·§4
+
 ### 26. Target 등록 주체
 
 - [x] AWS Load Balancer Controller 가 ALB·Target Group 생성 및 Pod 등록·해제
@@ -598,6 +610,10 @@ ALB 가 Private 이고 CloudFront 만이 유일한 진입 경로이므로 우회
 - [x] Multi-AZ 활성화
 - [x] Database Name: `bitcomputer`
 - [x] Master Username: `emr_admin`
+
+> **로컬 compose 는 `root` 다.** `MYSQL_USER` 를 root 로 두면 접속이 거부되는데
+> 오류 문구가 비밀번호 문제처럼 보인다. ConfigMap 에 반드시 명시한다.
+> [14-poc-findings.md](14-poc-findings.md) §5
 
 - [x] **엔진 버전: 8.4 LTS**
 
@@ -880,6 +896,14 @@ RabbitMQ 3.13   mq.t3 / mq.m5 / mq.m7g 전부
 
 - [x] AMQP `5671` (TLS)
 
+> **AmazonMQ 는 평문 5672 를 열지 않는다.** 모든 컨슈머가 TLS 를 말할 수 있어야
+> 한다. Spring 은 `SPRING_RABBITMQ_SSL_ENABLED` 로 코드 수정 없이 되지만,
+> `validation-agent` 의 pika 에는 `ssl_options` 자리가 아예 없어 추가했다
+> (`RABBITMQ_SSL_ENABLED`, 기본 꺼짐).
+>
+> 이 실패는 **"브로커가 없다" 와 구별되지 않는 연결 오류**로만 보여서 원인을
+> 네트워크·SG 쪽에서 찾게 된다. [14-poc-findings.md](14-poc-findings.md) §2
+
 ### 67. 접근 주체
 
 - [x] EKS 애플리케이션 SG 에서만 허용
@@ -1059,6 +1083,18 @@ bitcomputer-infra     Terraform
 **Job 이름에 sha 를 넣는다.** 그래야 데이터가 바뀔 때만 새 Job 객체가 생기고
 ArgoCD 가 한 번만 실행한다. `ttlSecondsAfterFinished` 로 오래된 Job 을 정리한다.
 
+> **그런데 ETL 출력이 비결정적이다.** `graph_normalize.py` 를 같은 입력으로 다시
+> 돌리면 `match_candidates` 안의 순서가 달라져 CSV 1,843줄이 바뀐다. 출력 해시로
+> Job 이름을 정하면 **데이터가 안 바뀌어도 매번 재적재가 돈다.** 정렬해서
+> 결정론적으로 만들거나, 이름을 입력(엑셀) 해시로 정해야 한다.
+> [14-poc-findings.md](14-poc-findings.md) §9
+
+> **CheXpert 아카이브는 심볼릭 링크다.** `services/xray-rag/archive/{train,valid}`
+> 가 kagglehub 캐시를 가리킨다. 이미지 빌드·tar·복사 어디서든 링크만 가고 내용은
+> 안 간다(`tar -h` 로 dereference). 그리고 **시더는 대상 전부가 없어도 종료 코드
+> 0 을 낸다** - `missing files: 202 / corpus total: 0건 / exit 0`. Job 이 green 인데
+> 코퍼스가 비는 상태가 만들어진다. [14-poc-findings.md](14-poc-findings.md) §8
+
 ### 79. 갱신이 필요한 저장소
 
 | 대상 | 출처 | 트리거 |
@@ -1098,8 +1134,10 @@ xraygraph   SQUID_MODEL_DIR=/weights/squid_exp1_256_mask
 지금은 `xraygraph` 가 `services/radiology-legacy` 디렉터리를 바인드 마운트해 읽는다.
 **K8s 에는 그런 마운트가 없다.**
 
-**체크섬을 검증한다.** 가중치가 바뀌었는데 이미지가 그대로면 `engineStatus` 는
-여전히 `real` 인데 **모델이 다르다.**
+> **이 설계는 틀렸다.** 저장소에 `.pth` 가 없다 - 그 디렉터리는 가중치가 아니라
+> 모델 정의 코드이고 이미 `flask-radiology` 이미지 안에 있다. S3 도 IRSA 도
+> 체크섬도 필요 없고 그 이미지를 initContainer 로 쓰면 된다.
+> [14-poc-findings.md](14-poc-findings.md) §1
 
 ### 82. 백업 — AWS Backup
 
