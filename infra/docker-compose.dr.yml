@@ -29,7 +29,7 @@
 
 services:
   mysql:
-    image: mysql:8
+    image: mysql:8.4
     container_name: bit-dr-mysql
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
@@ -51,7 +51,7 @@ services:
       retries: 20
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     container_name: bit-dr-redis
     ports:
       - "6380:6379"

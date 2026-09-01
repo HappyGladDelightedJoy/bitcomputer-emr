@@ -599,16 +599,24 @@ ALB 가 Private 이고 CloudFront 만이 유일한 진입 경로이므로 우회
 - [x] Database Name: `bitcomputer`
 - [x] Master Username: `emr_admin`
 
-> **버전 파리티 문제가 있다.** 로컬 compose 는 `mysql:8`(8.0.x)이고 원본
-> 체크리스트는 8.4 LTS 다. **다른 엔진으로 테스트하는 셈이 된다.**
+- [x] **엔진 버전: 8.4 LTS**
+
+> **로컬이 이미 8.4 였다.** 앞서 이 문서는 로컬을 8.0 으로 적었는데 틀렸다 —
+> `mysql:8` 태그가 8.0 에서 8.4 로 옮겨 가면서 **아무 것도 바꾸지 않았는데 엔진이
+> 바뀌어 있었다.** 컨테이너는 healthy 였고 쿼리도 정상이라 드러나지 않았다.
 >
-> | | 8.0 | 8.4 LTS |
-> |---|---|---|
-> | 로컬과 일치 | O | **compose 도 함께 올려야 한다** |
-> | 지원 기간 | 짧다 | 길다 |
+> ```
+> 실측  8.4.11   풀 스택·DR 스택 양쪽
+> 커넥터 mysql-connector-java 8.0.33 으로 정상 동작 중
+> ```
 >
-> **8.4 로 가되 `infra/docker-compose.yml` 의 `mysql:8` 도 `mysql:8.4` 로 올리는
-> 것을 권한다.** 로컬과 프로덕션 엔진이 갈리면 "로컬에서는 되는데" 가 나온다.
+> `infra/docker-compose.yml` 과 `docker-compose.dr.yml` 의 태그를 `mysql:8.4` 로
+> 고정했다. 같은 이유로 `redis:7-alpine` → `7.4-alpine`,
+> `rabbitmq:3-management` → `3.13-management` 도 함께 고정했다.
+>
+> **커넥터 좌표는 폐기된 것을 쓰고 있다.** `mysql:mysql-connector-java` 는
+> 8.0.33 이 마지막이고 오라클이 `com.mysql:mysql-connector-j` 로 옮겼다. 지금
+> 동작에는 문제가 없으나 보안 패치를 못 받는다 — 별도로 옮기는 것이 좋다.
 
 - [ ] 구축 직전 `ap-northeast-2` 지원 최신 Minor Version 확인·고정
 
@@ -1268,7 +1276,7 @@ Terraform 은 파일 이름 순서대로 실행하지 않고 의존성 Graph 를
 
 - [ ] `ImageStorageUtil` / `WebMvcConfig` 경로 탐색 → `image.storage.path` 준수 **(필수)**
 - [ ] `http/client.ts` 빈 `baseURL` → 상대 경로 (한 줄)
-- [ ] `infra/docker-compose.yml` 의 `mysql:8` → RDS 버전과 맞추기
+- [x] ~~`infra/docker-compose.yml` 의 `mysql:8` → RDS 버전과 맞추기~~ 완료 — `mysql:8.4` 로 고정
 
 ### 해당 모듈 구축 시 결정
 

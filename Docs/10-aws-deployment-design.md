@@ -201,7 +201,7 @@ workspace 는 지금 어느 환경인지가 명령에 드러나지 않아, 프�
 
 | 지금 | AWS | 비고 |
 |---|---|---|
-| `mysql` 컨테이너 | **RDS MySQL 8.0** | 인스턴스·부속 전부 테라폼 |
+| `mysql` 컨테이너 | **RDS MySQL 8.4** | 인스턴스·부속 전부 테라폼 |
 | `redis` 컨테이너 | **ElastiCache** | |
 | `rabbitmq` 컨테이너 | **AmazonMQ** | 엔진 버전 확인 필요 |
 | `arangodb` 컨테이너 | **인클러스터 + EBS** | 관리형 등가물 없음 |

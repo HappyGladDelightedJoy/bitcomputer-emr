@@ -32,7 +32,7 @@ AWS 배포와 GCP DR 설계의 출발점이 되는 **지금 상태** 를 적는�
 
 | 서비스 | 포트 | 이미지 | AWS 대응 |
 |---|---|---|---|
-| `mysql` | 3306 | mysql:8, 1.12GB | RDS |
+| `mysql` | 3306 | mysql:8.4, 1.12GB | RDS |
 | `redis` | 6379 | redis:7-alpine, 57.8MB | ElastiCache |
 | `rabbitmq` | 5672 | rabbitmq:3-management, 392MB | AmazonMQ 또는 인클러스터 |
 | `arangodb` | 8529 | arangodb:3.12, 883MB | **관리형 등가물 없음 — 인클러스터 필수** |
