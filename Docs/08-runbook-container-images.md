@@ -63,7 +63,7 @@ done
 
 | 이미지 | 용도 |
 |---|---|
-| `mysql:8` | 업무 DB |
+| `mysql:8.4` | 업무 DB |
 | `redis:7-alpine` | 세션·캐시 |
 | `rabbitmq:3-management` | 검증 작업 큐 |
 | `arangodb:3.12` | 처방 추천 그래프, X-ray 그래프 |
