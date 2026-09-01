@@ -9,19 +9,46 @@ jobs:
   secrets:
     name: gitleaks
     runs-on: ubuntu-latest
-    # gitleaks-action이 PR 커밋 목록을 조회하려면 pull-requests:read가 필요하다.
-    # 이 레포의 기본 GITHUB_TOKEN 권한이 제한적이라 명시하지 않으면
-    # "Resource not accessible by integration"(403)로 잡이 실패한다.
+    # gitleaks-action@v2 를 쓰지 않는다.
+    #
+    # 그 액션은 **조직 소유 레포에 라이선스를 요구한다.** 레포를 org 로 옮긴 순간
+    # "License key is required" 로 실패했다 - 유출을 찾은 게 아니라 스캔을 시작도
+    # 못 한 것이라, 통과/실패 어느 쪽으로도 읽으면 안 되는 상태가 된다.
+    #
+    # gitleaks 도구 자체는 오픈소스다. 바이너리를 직접 받아 쓴다.
     permissions:
       contents: read
-      pull-requests: read
+    env:
+      # 고정한다. 떠 있는 버전을 쓰면 규칙이 바뀌어 어제 통과하던 것이 오늘
+      # 실패하거나, 더 나쁘게는 어제 잡히던 것이 오늘 안 잡힌다.
+      GITLEAKS_VERSION: 8.30.1
     steps:
       - uses: actions/checkout@v4
         with:
+          # 전체 이력을 훑으므로 얕은 클론으로는 안 된다.
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: install gitleaks
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | tar -xz gitleaks
+          ./gitleaks version
+
+      - name: scan
+        run: |
+          # **전체 이력을 본다.** 이번 푸시분만 보지 않는다.
+          #
+          # 옛 액션은 푸시된 커밋만 봤다. 그러면 force-push 나 리베이스로 들어온
+          # 것을 놓칠 수 있다. 2026-09-01 기준 이력 312커밋이 깨끗함을 확인했고
+          # (82초), 그 위에서는 전체 스캔이 더 넓으면서 비용도 감당된다.
+          #
+          # 언젠가 비밀이 실제로 병합되면 이 잡은 이력을 정리할 때까지 계속
+          # 실패한다. 그건 결함이 아니라 의도다 - 유출된 값은 커밋에서 지운다고
+          # 사라지지 않으므로, 폐기와 이력 정리를 강제하는 편이 맞다.
+          #
+          # --redact 는 찾은 값을 로그에 남기지 않는다. CI 로그가 두 번째 유출
+          # 경로가 되면 안 된다.
+          ./gitleaks git --no-banner --redact --exit-code 1 .
 
   api:
     name: apps/api
