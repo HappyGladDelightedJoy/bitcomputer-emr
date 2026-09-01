@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import ssl
 import threading
 import time
 from typing import Any, Callable, Dict, Optional
@@ -47,6 +48,27 @@ def start_rabbit_worker_in_background() -> None:
     thread.start()
 
 
+def _rabbit_ssl_options() -> "pika.SSLOptions | None":
+    """TLS 를 쓸 때만 SSLOptions 를 만든다.
+
+    **AmazonMQ 는 TLS 전용이다.** `amqps://b-....mq.<region>.amazonaws.com:5671`
+    하나만 열려 있고 평문 5672 는 없다. 이 옵션이 없으면 붙지 못하는데, 그 실패는
+    "브로커가 없다" 와 구별되지 않는 연결 오류로만 보인다.
+
+    기본값은 꺼짐이다. 로컬 compose 의 RabbitMQ 는 평문이고, 켜짐을 기본으로 두면
+    로컬이 조용히 깨진다. 켜는 것이 명시적 선택이어야 한다 - 이 저장소의 다른
+    토글들과 같은 방향이다.
+    """
+    if os.environ.get("RABBITMQ_SSL_ENABLED", "").strip().lower() not in ("1", "true", "yes"):
+        return None
+
+    # 기본 신뢰 저장소를 쓴다. AmazonMQ 인증서는 공개 CA 가 서명하므로 별도
+    # 번들이 필요 없다. 검증을 끄지 않는다 - 끄면 이 연결이 TLS 인 척만 하게 된다.
+    context = ssl.create_default_context()
+    server_hostname = os.environ.get("RABBITMQ_HOST", "rabbitmq")
+    return pika.SSLOptions(context, server_hostname)
+
+
 def _rabbit_params() -> pika.ConnectionParameters:
     credentials = pika.PlainCredentials(
         os.environ.get("RABBITMQ_USERNAME", "guest"),
@@ -56,6 +78,7 @@ def _rabbit_params() -> pika.ConnectionParameters:
         host=os.environ.get("RABBITMQ_HOST", "rabbitmq"),
         port=int(os.environ.get("RABBITMQ_PORT", "5672")),
         credentials=credentials,
+        ssl_options=_rabbit_ssl_options(),
         # 끄지 않는다(heartbeat=0). 폴링으로 하트비트를 보내게 됐으므로 죽은
         # 연결 탐지를 포기할 이유가 없다 — 끄는 것은 F-H7 의 "가장 단순한"
         # 대책이었지만, 그 대가로 상대가 죽어도 이 컨슈머가 모르게 된다.

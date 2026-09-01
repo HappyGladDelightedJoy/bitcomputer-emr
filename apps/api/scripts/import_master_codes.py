@@ -191,12 +191,22 @@ class MysqlRunner:
     def __enter__(self) -> "MysqlRunner":
         if self.mode == "local":
             cnf = tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".cnf")
+            # 비밀번호를 따옴표로 감싼다.
+            #
+            # **MySQL 옵션 파일은 `#` 을 주석 시작으로 읽는다.** 따옴표가 없으면
+            # 비밀번호가 그 지점에서 잘리고, 서버는 "Access denied ... (using
+            # password: YES)" 를 낸다 - 값이 잘렸다는 사실은 어디에도 안 나오므로
+            # 비밀번호가 틀린 것처럼 보인다. RDS 가 생성하는 비밀번호에 `#` 이
+            # 실제로 들어 있어 걸렸다(2026-09-01 PoC).
+            #
+            # 따옴표 안에서는 백슬래시가 이스케이프 문자이므로 그것부터 처리한다.
+            escaped = self.password.replace("\\", "\\\\").replace('"', '\\"')
             cnf.write(
                 f"""[client]
 host={self.host}
 port={self.port}
 user={self.user}
-password={self.password}
+password="{escaped}"
 default-character-set=utf8mb4
 """
             )

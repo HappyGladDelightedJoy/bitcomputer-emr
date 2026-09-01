@@ -483,7 +483,7 @@ ALB              private subnet + CloudFront VPC origin (서울 지원 확인됨
 라우팅            Gateway API (Ingress 아님)
 EKS              eksctl, 테라폼 밖
 MySQL            RDS
-RabbitMQ         AmazonMQ
+RabbitMQ         AmazonMQ  (TLS 5671 전용 - 컨슈머 확인 필요, 14 §2)
 Redis            ElastiCache
 ArangoDB         인클러스터 + EBS 동적 프로비저닝
 images-storage   1단계 EFS (코드 수정 0, 용량 100MB 대라 단가 차이 무의미), 2단계 S3

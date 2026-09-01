@@ -67,7 +67,12 @@ cd apps/api
 MYSQL_PASSWORD="$(grep '^MYSQL_ROOT_PASSWORD=' ../../infra/.env | cut -d= -f2-)" python scripts/import_master_codes.py
 ```
 
-스크립트가 엑셀을 CSV 로 변환한 뒤(`apps/api/generated/master-codes/`) `bit-mysql` 컨테이너에 `LOAD DATA` 로 넣는다. 기본이 docker 모드라 컨테이너 이름만 맞으면 된다.
+스크립트가 엑셀을 CSV 로 변환한 뒤(`apps/api/generated/master-codes/`) `bit-mysql` 컨테이너에 **배치 INSERT** 로 넣는다.
+
+> 예전에 이 문장이 `LOAD DATA` 라고 적혀 있었다. 코드는 그렇지 않다. 사소해 보이지만
+> **RDS 는 `local_infile` 이 기본 꺼짐**이라, 실제로 `LOAD DATA LOCAL INFILE` 이었다면
+> 파라미터 그룹을 고쳐야 했다 - 문서만 보고 계획하면 없는 작업이 생긴다.
+> [14-poc-findings.md](14-poc-findings.md) §7 기본이 docker 모드라 컨테이너 이름만 맞으면 된다.
 
 기대 출력:
 

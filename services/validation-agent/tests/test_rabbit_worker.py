@@ -28,6 +28,7 @@ pika `BlockingConnection` 은 사용자 콜백이 도는 동안 하트비트 프
 from __future__ import annotations
 
 import json
+import ssl
 import threading
 import time
 
@@ -203,3 +204,43 @@ def test_pump_stops_when_the_worker_finishes(poll):
 
     assert done.is_set()
     assert not worker.is_alive()
+
+
+# ── AmazonMQ TLS ────────────────────────────────────────────────────────────
+#
+# AmazonMQ 는 amqps 5671 만 연다. ssl_options 가 없으면 붙지 못하는데, 그 실패는
+# "브로커가 없다" 와 구별되지 않는 연결 오류로만 보인다.
+
+def test_ssl_off_by_default(monkeypatch):
+    """기본값은 꺼짐이다.
+
+    켜짐을 기본으로 두면 평문 브로커를 쓰는 로컬 compose 가 조용히 깨진다.
+    """
+    monkeypatch.delenv("RABBITMQ_SSL_ENABLED", raising=False)
+    assert rabbit_worker._rabbit_params().ssl_options is None
+
+
+def test_ssl_on_when_enabled(monkeypatch):
+    monkeypatch.setenv("RABBITMQ_SSL_ENABLED", "true")
+    monkeypatch.setenv("RABBITMQ_HOST", "b-xxx.mq.ap-northeast-2.amazonaws.com")
+
+    options = rabbit_worker._rabbit_params().ssl_options
+
+    assert options is not None
+    # 호스트명 검증이 성립하려면 server_hostname 이 실제 호스트여야 한다.
+    # 비워 두면 인증서 검증이 통과할 수 없다.
+    assert options.server_hostname == "b-xxx.mq.ap-northeast-2.amazonaws.com"
+
+
+def test_ssl_verification_not_disabled(monkeypatch):
+    """검증을 끄지 않는다.
+
+    끄면 이 연결이 TLS 인 척만 하게 된다 - 암호화는 되지만 상대가 누구인지
+    확인하지 않으므로, 중간자가 있어도 로그에는 정상으로 보인다.
+    """
+    monkeypatch.setenv("RABBITMQ_SSL_ENABLED", "1")
+
+    context = rabbit_worker._rabbit_params().ssl_options.context
+
+    assert context.check_hostname is True
+    assert context.verify_mode == ssl.CERT_REQUIRED

@@ -135,11 +135,20 @@ def is_abbreviation_mention(text: str) -> bool:
 
 
 def match_candidates_pipe(text: str) -> str:
-    """동의어/확장 후보를 '|'로 나열 (추후 사전 연동 시 확장)."""
+    """동의어/확장 후보를 '|'로 나열 (추후 사전 연동 시 확장).
+
+    **정렬한다.** `set` 을 그대로 순회하면 순서가 실행마다 달라져, 같은 입력으로
+    ETL 을 다시 돌려도 출력 CSV 가 바뀐다(값은 같고 순서만). 실제로 두 파일에서
+    1,843줄이 흔들렸다.
+
+    적재 Job 이름을 데이터 해시로 정하는 설계라(Docs/12 §데이터 적재) 그 흔들림이
+    그대로 문제가 된다 - 데이터가 안 바뀌었는데 매번 새 sha 가 나오고, ArangoDB 를
+    truncate 하는 Job 이 불필요하게 다시 돈다.
+    """
     base = normalize_mention_text(text)
     light = normalize_mention_text_light(text)
     cands = {base, light, text.strip().lower()}
-    return "|".join(c for c in cands if c)
+    return "|".join(sorted(c for c in cands if c))
 
 
 def build_mention_tables(special_note_nodes: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:

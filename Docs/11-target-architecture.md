@@ -7,6 +7,10 @@ BitComputer EMR 을 AWS 에 올렸을 때의 전체 그림. 결정 근거는
 이 문서는 **다섯 축을 한 장으로 잇는다** — 전체 구조 / 테라폼이 만드는 것 /
 클러스터가 만드는 것 / 데이터 저장소 / CI·CD.
 
+> **이 설계 중 아홉 곳이 PoC 에서 틀린 것으로 드러났다.**
+> [14-poc-findings.md](14-poc-findings.md) 에 모아 뒀다. 본문에는 해당 자리마다
+> 표시해 두었으니 그 링크를 따라간다.
+
 ---
 
 ## 1. 전체 구조
@@ -491,14 +495,20 @@ ReadWriteMany 가 필요하다. `RADIOLOGY_ENGINE=xray` 인 지금은 flask 가 
 `images-storage` 때와 같은 이유로 나눈다 — **배포와 코드 변경을 한 번에 묶지
 않는다.**
 
-### 4.4 SQUID 가중치 — initContainer 로 넣는다
+### 4.4 SQUID 로더 — initContainer 로 넣는다
 
 지금은 `xraygraph` 가 `radiology-legacy` 디렉터리를 바인드 마운트해 읽는다.
 K8s 에는 그런 마운트가 없다.
 
+> **예전에는 여기에 S3 설계가 있었다.** `models/squid_exp1_256_mask/model.pth` 를
+> S3 에 두고 IRSA 로 받아 체크섬을 검증한다는 내용이었다. **틀렸다** — 저장소에
+> `.pth` 가 하나도 없다. 그 디렉터리는 가중치가 아니라 **모델 정의 코드**(`config.py`,
+> `squid.py` 등 32KB)이고, 이미 `flask-radiology` 이미지 안에 들어 있다.
+> [14-poc-findings.md](14-poc-findings.md) §1
+
 ```
-S3 (X-ray 버킷)  models/squid_exp1_256_mask/model.pth
-       │  initContainer — IRSA 로 인증, 체크섬 검증
+flask-radiology 이미지  /app/AI_BackEnd
+       │  initContainer — cp -r. S3 도 IRSA 도 필요 없다
        ▼
    emptyDir /weights
        │
@@ -506,14 +516,19 @@ S3 (X-ray 버킷)  models/squid_exp1_256_mask/model.pth
   xraygraph   SQUID_MODEL_DIR=/weights/squid_exp1_256_mask
 ```
 
-**이미지에 굽지 않는 이유:** 가중치가 코드와 다른 주기로 바뀌고, 구우면 두
-이미지(`xraygraph`·`flask-radiology`)에 같은 파일이 중복된다. S3 에 한 벌 두고
-둘 다 받아 가는 편이 낫다.
+```yaml
+initContainers:
+  - name: squid-loader
+    image: <registry>/flask-radiology:<tag>
+    command: ["sh", "-c", "cp -r /app/AI_BackEnd/. /weights/"]
+```
 
-**체크섬을 검증해야 한다.** 가중치가 바뀌었는데 이미지가 그대로면
-`engineStatus` 는 여전히 `real` 인데 **모델이 다르다.** initContainer 가 받은
-파일의 해시를 확인하고 다르면 기동을 실패시킨다 — 이 저장소가 반복해서 겪은
-"조용히 어긋나는" 부류를 여기서 막는다.
+**부모 디렉터리째 넣는다.** 로더가 `SQUID_MODEL_DIR` 의 *부모* 를 AI_BackEnd
+루트로 보고 거기서 `config.py` 와 `model_loader.py` 를 강제로 로드한다. 가중치
+디렉터리만 넣으면 `AI_BackEnd/config.py not found` 로 깨진다.
+
+**체크섬 검증은 필요 없다.** 검증할 가중치 파일이 없고, 로더 코드는 이미지
+태그가 곧 버전이다.
 
 **업로드는 CI 가 한다.** `services/radiology-legacy/squid_exp1_256_mask/**` 가
 바뀌면 S3 에 올리고 매니페스트의 기대 해시를 갱신한다.

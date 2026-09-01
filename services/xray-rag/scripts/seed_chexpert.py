@@ -371,6 +371,35 @@ def main() -> int:
     # 매번 "registered 202" 였다. 코퍼스를 직접 세어야 그것이 드러난다.
     _print_corpus_state(container)
     print("====================================================================")
+
+    # 한 건도 못 넣었으면 실패로 끝낸다.
+    #
+    # **예전에는 여기서도 0 을 냈다.** 그래서 이런 출력이 성공이었다:
+    #
+    #   missing files : 202
+    #   corpus total  : 0건
+    #   [exited with code 0]
+    #
+    # 아카이브의 train/valid 가 kagglehub 캐시로 가는 심볼릭 링크라, tar 나 컨테이너
+    # 복사로 옮기면 링크만 가고 이미지는 안 간다. 그 상태로 시더를 돌리면 202건이
+    # 전부 missing 인데 스크립트는 성공을 보고한다 - 적재 Job 이 green 인데 코퍼스가
+    # 비는 상태가 만들어진다(2026-09-01 EKS PoC 에서 실제로 겪었다).
+    #
+    # "아무것도 안 했다" 와 "성공했다" 는 달라야 한다.
+    # 후보가 하나라도 있었는지로 판단한다. `n_total` 은 실제로 처리한 것만 세므로
+    # 파일이 전부 없으면 0 이 되어 "대상이 없었다" 와 구별되지 않는다.
+    candidates = (
+        n_total + n_missing_file + n_skipped_lateral + n_skipped_view + n_skipped_disease_cap
+    )
+    if n_ok == 0 and candidates > 0:
+        print(
+            f"[fail] 후보 {candidates}건 중 등록 0건 "
+            f"(missing={n_missing_file} lateral={n_skipped_lateral} "
+            f"view={n_skipped_view} cap={n_skipped_disease_cap}). "
+            "아카이브 경로와 심볼릭 링크를 확인한다."
+        )
+        return 1
+
     return 0
 
 
