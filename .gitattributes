@@ -1,0 +1,20 @@
+# 셸 스크립트는 반드시 LF 로 체크아웃한다.
+#
+# Windows 에서 작업하면 git 이 CRLF 로 바꿔 주는데, 그 파일이 도커 이미지에
+# 들어가면 리눅스에서 실행되지 않는다:
+#
+#   /usr/bin/env: 'bash\r': No such file or directory
+#
+# 증상이 고약하다. 로컬에서 만든 이미지는 잘 돌고, 레포를 새로 받아 빌드한
+# 사람에게서만 깨진다.
+*.sh text eol=lf
+
+# Dockerfile 과 엔트리포인트 계열도 같은 이유로 LF 로 고정한다.
+Dockerfile text eol=lf
+*.Dockerfile text eol=lf
+entrypoint* text eol=lf
+
+# 의료 영상은 바이너리다. 줄바꿈 변환이 닿으면 파일이 깨진다.
+*.jpg binary
+*.png binary
+*.xlsx binary

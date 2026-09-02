@@ -51,8 +51,13 @@ AWS 배포와 GCP DR 설계의 출발점이 되는 **지금 상태** 를 적는�
 | `diagnose` | 505,954 | `apps/api/처방코드.xlsx` | 엑셀 갱신 시 |
 | `patient` / `employee` / 진료 이력 | 운영 중 생성 | 화면 | 상시 |
 
-적재는 `apps/api/scripts/import_master_codes.py` 가 엑셀 → CSV → `LOAD DATA` 로
-넣는다.
+적재는 `apps/api/scripts/import_master_codes.py` 가 엑셀 → CSV → **배치 INSERT**
+로 넣는다.
+
+> 예전에 이 문장이 `LOAD DATA` 라고 적혀 있었다. 코드는 그렇지 않다. 대안 경로로
+> `load_disease_bulk.sql` 이 `LOAD DATA` 를 쓰는데, **그쪽은 CR 제거와
+> `ESCAPED BY ''` 가 전제다.** 빠뜨리면 행 끝 백슬래시(`K669`)에서 다음 줄이
+> 이어 붙어 에러 없이 6.5%만 들어간다 — GCP PoC 에서 실제로 겪었다.
 
 ### 2.2 ArangoDB — 그래프 두 벌
 

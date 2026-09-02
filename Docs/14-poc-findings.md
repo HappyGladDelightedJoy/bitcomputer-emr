@@ -309,9 +309,21 @@ WARNING app.db.repositories: Vector AQL not supported
    heartErrorEmbedding      created
 ```
 
-**문서에 넣을 것:** ArangoDB 를 어디에 띄우든 `--experimental-vector-index` 가
-필요하다. 그리고 **기동 로그의 `vector_supported` 를 배포 확인 항목에 넣는다** —
-이것이 참인지 보지 않으면 성능이 조용히 나빠진 상태로 운영된다.
+**문서에 넣을 것:** ArangoDB 를 어디에 띄우든 벡터 인덱스 플래그가 필요하다
+(3.12 에서 `--experimental-vector-index` 가 `--vector-index` 로 바뀌었다).
+
+> **정정 (2026-09-02).** 여기 원래 "기동 로그의 `vector_supported` 를 배포 확인
+> 항목에 넣는다" 고 적었다. **그 검사는 무의미하다.** `vector_supported` 는
+> `add_index` 호출이 예외를 안 냈다는 뜻일 뿐이다.
+>
+> 다음 날 재구축한 클러스터가 `vector_supported=True` 를 내면서 모든 질의를
+> brute-force 로 처리하고 있었다. 인덱스를 **빈 컬렉션에서** 만들었기 때문이다 —
+> 벡터 인덱스는 k-means 로 학습하는데 학습할 문서가 없었다. 인덱스 목록에는
+> `trainingState: ready` 로 멀쩡히 보인다.
+>
+> **실제로 봐야 하는 것은 적재 후 질의 로그에 `brute-force` 경고가 없는 것이다.**
+> 순서도 함께 고쳤다 — 적재가 끝난 뒤 시더가 인덱스를 만든다
+> (`ensure_vector_indexes(..., rebuild=True)`).
 
 ---
 

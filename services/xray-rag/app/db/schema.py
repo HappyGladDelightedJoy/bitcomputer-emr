@@ -156,18 +156,51 @@ def ensure_graph(db: StandardDatabase, settings: Settings) -> None:
     db.create_graph(name, edge_definitions=edge_defs)
 
 
-def ensure_vector_indexes(db: StandardDatabase, settings: Settings) -> dict:
+def ensure_vector_indexes(
+    db: StandardDatabase, settings: Settings, *, rebuild: bool = False
+) -> dict:
     """ArangoDB 3.12+ vector index 생성. 미지원 빌드면 fallback 모드(없이)로 동작.
+
+    **빈 컬렉션에는 만들지 않는다.** 벡터 인덱스는 k-means 로 학습하는데 학습할
+    문서가 없으면 쓸 수 없는 인덱스가 생긴다. 그런데 생성 자체는 성공하고
+    `trainingState` 도 `ready` 로 보이므로, 인덱스 목록만 봐서는 멀쩡해 보인다.
+    실제 질의에서만 드러난다:
+
+        Vector search could not be applied. Please ensure a vector index
+        has been created and that your query uses the correct syntax
+
+    앱은 이 경우 brute-force 코사인으로 내려가 WARNING 만 남기므로 결과는
+    나온다. 202건 규모에서는 속도 차이도 안 보여 화면으로는 못 잡는다.
+
+    그래서 문서가 0건이면 만들지 않고 `pending_data` 로 보고한다. 적재가 끝난
+    뒤 시더가 `rebuild=True` 로 다시 부른다.
+
+    `rebuild=True` 는 이미 있는 인덱스도 지우고 다시 만든다. 적재 후 호출용이다.
 
     반환 dict: {"vector_supported": bool, "details": [...]}
     """
     coll = db.collection("xray_cases")
     details = []
     supported = True
+
+    # 문서가 없으면 만들지 않는다. 위 주석 참고.
+    doc_count = coll.count()
+    if not doc_count:
+        return {
+            "vector_supported": False,
+            "details": [
+                {"field": f, "status": "pending_data"} for f in VECTOR_FIELDS
+            ],
+        }
+
     for field in VECTOR_FIELDS:
         index_name = f"{field}_cosine"
         try:
             existing = [i for i in coll.indexes() if i.get("name") == index_name]
+            if existing and rebuild:
+                for i in existing:
+                    coll.delete_index(i["id"], ignore_missing=True)
+                existing = []
             if existing:
                 details.append({"field": field, "status": "exists"})
                 continue
