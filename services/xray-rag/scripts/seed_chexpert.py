@@ -159,7 +159,13 @@ def iter_rows(csv_file: Path) -> Iterable[Dict[str, str]]:
 # ---------- 메인 ----------
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=str, default=r"C:\Users\kjbdd\Downloads\archive")
+    # 기본값이 이미지 안 경로다. 개인 PC 경로를 기본으로 두면 컨테이너에서
+    # 반드시 --archive 를 줘야 하고, 빠뜨리면 "파일 없음 234건"으로 끝난다.
+    parser.add_argument(
+        "--archive",
+        type=str,
+        default=os.environ.get("CHEXPERT_ARCHIVE", "/app/data/chexpert"),
+    )
     parser.add_argument("--split", choices=["valid", "train"], default="valid")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--frontal-only", action="store_true")
