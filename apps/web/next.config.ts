@@ -18,6 +18,15 @@ import type { NextConfig } from "next";
  */
 const API_UPSTREAM = "http://spring-boot:8080";
 
+/**
+ * 히트맵·재구성 이미지가 사는 곳. `API_UPSTREAM` 과 같은 이유로 고정값이다.
+ *
+ * 브라우저가 `<img src="/storage/heatmaps/...">` 로 직접 읽는다. 배포에서는
+ * ALB 가 `/storage/*` 를 xraygraph 로 보내므로 프론트 파드에 닿지 않고, 로컬
+ * compose 에는 그 앞단이 없어 아래 rewrite 가 대신한다.
+ */
+const STORAGE_UPSTREAM = "http://xraygraph:8000";
+
 const nextConfig: NextConfig = {
   /**
    * 브라우저가 API 를 **상대 경로**로 부르게 하기 위한 장치다.
@@ -40,6 +49,10 @@ const nextConfig: NextConfig = {
     return {
       beforeFiles: [
         { source: "/api/:path*", destination: `${API_UPSTREAM}/api/:path*` },
+        // 히트맵도 같은 이유로 넘긴다. 이것이 있어야 `XRAY_API_PUBLIC_BASE_URL`
+        // 을 어느 환경에서나 비워 둘 수 있다 - 채워야 하는 설정이 하나 줄고,
+        // 안 채워서 이미지가 안 뜨는 사고가 사라진다(2026-09-02 실제 발생).
+        { source: "/storage/:path*", destination: `${STORAGE_UPSTREAM}/storage/:path*` },
       ],
       afterFiles: [],
       fallback: [],
