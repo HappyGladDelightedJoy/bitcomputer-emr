@@ -29,6 +29,11 @@ function toDateKey(value: string | Date | null | undefined) {
 }
 
 export default function Calender({ employeeId, patientId, refreshKey }: CalenderProps) {
+  // 남은 위험 하나. 이 초기값도 서버/클라이언트에서 각각 평가되므로 **달이
+  // 바뀌는 순간과 00:00~09:00 KST 가 겹치면** 그리드 전체가 어긋난다.
+  // 아래 today 와 달리 여기를 null 로 두면 마운트 전에 달력을 못 그리므로
+  // 화면 구조를 바꿔야 한다. 겹칠 확률이 낮아 지금은 두고, 그리드를 마운트
+  // 이후에만 그리도록 바꿀 때 함께 정리한다.
   const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [historyDateSet, setHistoryDateSet] = useState<Set<string>>(() => new Set());
@@ -78,8 +83,24 @@ export default function Calender({ employeeId, patientId, refreshKey }: Calender
   };
 
   const calendarDays = getCalendarDays();
-  const today = new Date();
+  /**
+   * ActionBar 와 같은 이유로 마운트 후에 잡는다. 컨테이너는 `TZ=UTC`,
+   * 브라우저는 KST 라 00:00~09:00 KST 사이에는 "오늘" 이 하루 어긋난다.
+   *
+   * 여기서 어긋나면 텍스트가 아니라 `className` 이 달라지므로 증상이 더
+   * 조용하다 - 하이드레이션 경고 없이 엉뚱한 날에 오늘 표시가 붙는 형태로
+   * 나타날 수 있다.
+   *
+   * 마운트 전에는 어느 날도 오늘이 아니다. 한 프레임 뒤 표시가 붙는다.
+   */
+  const [today, setToday] = useState<Date | null>(null);
+
+  useEffect(() => {
+    setToday(new Date());
+  }, []);
+
   const isToday = (date: Date) => {
+    if (!today) return false;
     return (
       date.getDate() === today.getDate() &&
       date.getMonth() === today.getMonth() &&
