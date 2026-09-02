@@ -53,7 +53,13 @@ def main() -> int:
     print(f"[done] vector_supported={res['vector_supported']}")
     for d in res["details"]:
         print(f"   - {d}")
-    return 0 if res["vector_supported"] else 0  # fallback도 OK
+
+    # 빈 DB 에 처음 init 하는 경로에서는 인덱스를 만들지 않는 것이 정상이다.
+    # 적재가 끝난 뒤 시더가 만든다. 여기서 실패로 만들면 초기 구축이 막힌다.
+    if all(d.get("status") == "pending_data" for d in res["details"]):
+        print("[note] 컬렉션이 비어 벡터 인덱스를 만들지 않았다.")
+        print("       적재(seed_chexpert.py)가 끝나면 그때 생성된다.")
+    return 0
 
 
 if __name__ == "__main__":

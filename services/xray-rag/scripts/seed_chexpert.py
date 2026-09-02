@@ -400,6 +400,35 @@ def main() -> int:
         )
         return 1
 
+    # **적재가 끝난 지금 벡터 인덱스를 만든다.**
+    #
+    # 순서가 중요하다. 벡터 인덱스는 k-means 로 학습하므로 문서가 있어야 한다.
+    # 빈 컬렉션에 만들면 생성은 성공하고 `trainingState` 도 `ready` 로 보이지만
+    # AQL 이 그 인덱스를 쓰지 못한다:
+    #
+    #   Vector search could not be applied. Please ensure a vector index
+    #   has been created and that your query uses the correct syntax
+    #
+    # 앱은 brute-force 코사인으로 내려가 WARNING 만 남기므로 결과는 나온다.
+    # 202건 규모에서는 속도 차이도 안 보인다 - 로그를 열지 않으면 못 잡는다.
+    # 2026-09-02 EKS 재구축에서 실제로 이 상태로 돌고 있었다.
+    #
+    # rebuild=True 로 이전 실행이 남긴 (빈 상태로 학습된) 인덱스도 교체한다.
+    # 인덱스를 못 만들어도 적재 자체는 끝났으므로 실패로 만들지 않는다.
+    try:
+        from app.db.schema import ensure_vector_indexes
+
+        res = ensure_vector_indexes(
+            container.db, container.settings, rebuild=True
+        )
+        print(f"vector index  : vector_supported={res['vector_supported']}")
+        for d in res["details"]:
+            print(f"  {d}")
+        if not res["vector_supported"]:
+            print("  [warn] 유사도 검색이 brute-force 로 동작한다.")
+    except Exception as e:
+        print(f"vector index  : 생성 실패({e}) - 유사도 검색이 brute-force 로 동작한다")
+
     return 0
 
 
