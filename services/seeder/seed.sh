@@ -27,6 +27,16 @@ SEED_FORCE="${SEED_FORCE:-0}"
 EXPECT_DISEASE=50941
 EXPECT_DIAGNOSE=505954
 
+# 그래프 방문 수. **엑셀 원본 1,070 + 합성 120 이다.**
+#
+# 합성 케이스를 빠뜨리면 1,070 도 그럴듯해 보여서 넘어가기 쉽다. 그런데 원본
+# 그래프에는 상병이 9개(A15 C34 D50 E03 E11 E78 I10 J18 J90)뿐이라, 감기(J00)
+# 처럼 흔한 상병을 고르면 코호트 후보가 언제나 0건이다. 화면에서는 "추천을
+# 못 불러온다" 로 보인다(2026-09-02 EKS 재구축에서 실제로 겪었다).
+#
+# 그래서 "0보다 크다" 가 아니라 정확한 수로 검사한다.
+EXPECT_VISITS=1190
+
 log() { printf '[seed] %s\n' "$*"; }
 die() { printf '[seed][fail] %s\n' "$*" >&2; exit 1; }
 
@@ -89,10 +99,27 @@ PY
 )
   log "  현재 visits=$n"
 
-  if [ "$SEED_FORCE" != "1" ] && [ "$n" -gt 0 ]; then
-    log "  이미 적재됨 - 건너뛴다"
+  if [ "$SEED_FORCE" != "1" ] && [ "$n" = "$EXPECT_VISITS" ]; then
+    log "  이미 기준선과 일치 - 건너뛴다"
   else
-    ( cd /seed/graph && python graph_normalize.py && python import_to_arango.py )
+    # 0 도 아니고 기준선도 아니면 부분 적재다. 마스터 코드와 같은 이유로
+    # 덮어쓰기 전에 사람이 봐야 한다.
+    if [ "$SEED_FORCE" != "1" ] && [ "$n" != "0" ]; then
+      die "부분 적재 상태다 (visits=$n/$EXPECT_VISITS).
+     합성 케이스가 빠졌으면 1070 이다. SEED_FORCE=1 로 다시 넣는다."
+    fi
+
+    # **두 단계다.** 엑셀 원본을 넣고, 그 위에 합성 케이스를 얹는다.
+    #
+    # 원본만 넣으면 상병이 9개뿐이라 흔한 상병의 추천이 언제나 0건이 된다.
+    # 합성 방문은 `VISIT_SYN...` 으로 시작하고 `source="synthetic"` 를 달고
+    # 있어 원본과 언제든 가려낼 수 있다.
+    ( cd /seed/graph \
+      && python graph_normalize.py \
+      && python import_to_arango.py \
+      && python make_synthetic_cases.py \
+      && python import_to_arango.py --output-dir output_synthetic --append )
+
     n=$(python - <<'PY'
 import os
 from arango import ArangoClient
@@ -100,11 +127,15 @@ c = ArangoClient(hosts=f"http://{os.environ['ARANGO_HOST']}:{os.environ.get('ARA
 db = c.db(os.environ["ARANGO_DATABASE"],
           username=os.environ.get("ARANGO_USER", "root"),
           password=os.environ["ARANGO_PASSWORD"])
-print(db.collection("visits").count())
+v = db.collection("visits")
+syn = db.aql.execute('FOR v IN visits FILTER v.source == "synthetic" COLLECT WITH COUNT INTO n RETURN n')
+print(v.count(), next(iter(syn), 0))
 PY
 )
-    log "  적재 후 visits=$n"
-    [ "$n" -gt 0 ] || die "그래프가 비어 있다"
+    total=${n% *}; syn=${n#* }
+    log "  적재 후 visits=$total (합성 $syn)"
+    [ "$total" = "$EXPECT_VISITS" ] || die "visits 가 $EXPECT_VISITS 이 아니다 ($total)"
+    [ "$syn" -gt 0 ] || die "합성 케이스가 들어가지 않았다 - 흔한 상병의 추천이 0건이 된다"
   fi
   log "ArangoDB 처방 그래프 완료"
 fi
