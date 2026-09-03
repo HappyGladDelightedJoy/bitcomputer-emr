@@ -1,15 +1,32 @@
 FROM node:22-slim AS deps
 
+# **yarn 을 쓴다. npm 이 아니다.**
+#
+# 이 레포는 yarn 전용이다(package.json 의 packageManager=yarn@4.12.0, lockfile
+# 은 yarn.lock, package-lock.json 은 없다). 예전 Dockerfile 은 `npm install`
+# 이었는데, npm 은 yarn.lock 을 읽지 못해 매번 의존성을 새로 해석했다. 그래서
+# CI 가 yarn.lock 으로 검증한 트리와 이미지의 트리가 달랐다 - CVE 를 lockfile
+# 에서 고쳐도(tar 7.5.22) 이미지에는 npm 이 뽑은 낡은 버전이 들어갔다
+# (2026-09-03 스캔 게이트가 tar CRITICAL 로 막았다).
+#
+# corepack 으로 lockfile 에 박힌 yarn 버전을 그대로 쓰고, --immutable 로
+# lockfile 을 바꾸지 못하게 한다. 이미지가 CI 와 같은 트리를 갖는다.
 WORKDIR /app
-COPY package*.json ./
-RUN npm install
+RUN corepack enable
+COPY package.json yarn.lock .yarnrc.yml ./
+# yarnPath 가 가리키는 yarn 바이너리. 이게 없으면 corepack 이 받으려다
+# ENOENT 로 죽는다(.yarnrc.yml 의 yarnPath 는 이 경로를 기대한다).
+COPY .yarn/releases ./.yarn/releases
+RUN yarn install --immutable
 
 FROM node:22-slim AS build
 
 WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=deps /app/package.json ./
+RUN corepack enable
 COPY . .
+# node_modules 를 COPY . . 뒤에 복사한다. 앞에 두면 COPY . . 의 빈/부분
+# node_modules 가 deps 의 것을 덮어 next 바이너리가 사라진다(command not found).
+COPY --from=deps /app/node_modules ./node_modules
 
 # **빌드 인자를 두지 않는다.** 이 이미지는 AWS·GCP(DR)·로컬 어디서든 같은 것이다.
 #
@@ -20,17 +37,18 @@ COPY . .
 #
 # 둘 다 없앴다. API 주소는 상대 경로로(services/http/client.ts), DR 여부는 서버가
 # 낸 503 문구로 대체했다(config/AiFeatures.java). 이제 갈래가 하나다.
-RUN npm run build
+RUN yarn build
 
 FROM node:22-slim AS runner
 
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
-COPY --from=build /app/package.json ./
+RUN corepack enable
+COPY --from=build /app/package.json /app/yarn.lock ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/.next ./.next
 COPY --from=build /app/public ./public
 
 EXPOSE 3000
-CMD ["npm", "run", "start", "--", "-p", "3000"]
+CMD ["yarn", "start", "-p", "3000"]
