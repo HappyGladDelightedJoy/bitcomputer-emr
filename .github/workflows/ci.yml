@@ -66,6 +66,13 @@ jobs:
             validation-agent: ['services/validation-agent/**']
             xraygraph:        ['services/xray-rag/**']
             flask-radiology:  ['services/radiology-legacy/**']
+            # 시더는 빌드 컨텍스트가 레포 루트다. 원본 엑셀과 그래프 ETL 을
+            # 함께 담기 때문이라, 그 둘이 바뀌어도 다시 구워야 한다.
+            seeder:
+              - 'services/seeder/**'
+              - 'apps/api/*.xlsx'
+              - 'apps/api/scripts/**'
+              - 'packages/graph-etl/**'
 
       - id: matrix
         env:
@@ -73,7 +80,7 @@ jobs:
           CI_CHANGED: ${{ steps.filter.outputs.ci }}
         run: |
           set -euo pipefail
-          ALL='["spring-boot","frontend","prescription","llm-gateway","validation-agent","xraygraph","flask-radiology"]'
+          ALL='["spring-boot","frontend","prescription","llm-gateway","validation-agent","xraygraph","flask-radiology","seeder"]'
           PY_ALL='["prescription","llm-gateway","validation-agent","xray-rag","radiology-legacy"]'
           if [ "$CI_CHANGED" = "true" ]; then
             # 워크플로 자체가 바뀌면 전부 돈다. 바뀐 규칙이 모든 서비스에
@@ -403,15 +410,20 @@ jobs:
       - id: ctx
         run: |
           set -euo pipefail
+          # 시더만 컨텍스트가 레포 루트다. 원본 엑셀(apps/api)과 그래프
+          # ETL(packages/graph-etl)을 이미지에 담아야 하는데, 도커는 컨텍스트
+          # 밖의 파일을 COPY 하지 못한다.
           case "${{ matrix.service }}" in
-            spring-boot)      C=apps/api ;;
-            frontend)         C=apps/web ;;
-            xraygraph)        C=services/xray-rag ;;
-            flask-radiology)  C=services/radiology-legacy ;;
-            *)                C=services/${{ matrix.service }} ;;
+            spring-boot)      C=apps/api;                  D=apps/api/Dockerfile ;;
+            frontend)         C=apps/web;                  D=apps/web/Dockerfile ;;
+            xraygraph)        C=services/xray-rag;         D=services/xray-rag/Dockerfile ;;
+            flask-radiology)  C=services/radiology-legacy; D=services/radiology-legacy/Dockerfile ;;
+            seeder)           C=.;                         D=services/seeder/Dockerfile ;;
+            *)                C=services/${{ matrix.service }}; D=services/${{ matrix.service }}/Dockerfile ;;
           esac
-          [ -f "$C/Dockerfile" ] || { echo "::error::$C/Dockerfile 이 없다"; exit 1; }
-          echo "context=$C" >> "$GITHUB_OUTPUT"
+          [ -f "$D" ] || { echo "::error::$D 가 없다"; exit 1; }
+          echo "context=$C"    >> "$GITHUB_OUTPUT"
+          echo "dockerfile=$D" >> "$GITHUB_OUTPUT"
 
       # 여기서 멈추는지 명시한다.
       #
@@ -445,7 +457,7 @@ jobs:
           # 레지스트리를 모르는 단계(OIDC 미설정)에서도 빌드는 한다.
           [ -n "$REG" ] || REG="local"
           REF="$REG/${{ env.ECR_NAMESPACE }}/${{ matrix.service }}:sha-${GITHUB_SHA::7}"
-          docker build -t "$REF" "${{ steps.ctx.outputs.context }}"
+          docker build -f "${{ steps.ctx.outputs.dockerfile }}" -t "$REF" "${{ steps.ctx.outputs.context }}"
           echo "ref=$REF" >> "$GITHUB_OUTPUT"
           echo "image_id=$(docker image inspect -f '{{.Id}}' "$REF")" >> "$GITHUB_OUTPUT"
 
