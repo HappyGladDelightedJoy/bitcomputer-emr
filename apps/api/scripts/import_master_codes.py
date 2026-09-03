@@ -210,6 +210,13 @@ password="{escaped}"
 default-character-set=utf8mb4
 """
             )
+            # RDS 는 TLS 이고 인증서가 Amazon CA 로 서명돼 있다. MariaDB 계열
+            # 클라이언트는 서버 인증서를 기본으로 검증하므로 CA 를 주지 않으면
+            # "self-signed certificate in certificate chain" 으로 죽는다.
+            # 환경변수가 비어 있으면 줄을 쓰지 않아 평문 로컬 MySQL 도 그대로 붙는다.
+            ssl_ca = os.environ.get("MYSQL_SSL_CA", "").strip()
+            if ssl_ca:
+                cnf.write(f"ssl-ca={ssl_ca}\n")
             cnf.flush()
             self._cnf_path = cnf.name
             cnf.close()

@@ -40,9 +40,12 @@ EXPECT_VISITS=1190
 log() { printf '[seed] %s\n' "$*"; }
 die() { printf '[seed][fail] %s\n' "$*" >&2; exit 1; }
 
+# MYSQL_SSL_CA 가 있으면 그 CA 로 서버를 검증하며 TLS 로 붙는다(RDS). 비어 있으면
+# 옵션을 안 주어 평문 브로커(로컬 compose)도 그대로 붙는다.
 mysql_q() {
   MYSQL_PWD="$MYSQL_PASSWORD" mysql \
     -h "$MYSQL_HOST" -P "${MYSQL_PORT:-3306}" -u "$MYSQL_USER" \
+    ${MYSQL_SSL_CA:+--ssl-ca="$MYSQL_SSL_CA"} \
     --default-character-set=utf8mb4 -N -B -e "$1" "$MYSQL_DATABASE"
 }
 
