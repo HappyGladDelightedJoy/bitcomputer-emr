@@ -92,7 +92,21 @@ class TorchDenseNetEmbedding:
         self.dim = dim
         self.image_size = image_size
 
-        backbone = densenet121(weights=DenseNet121_Weights.IMAGENET1K_V1)
+        # 가중치는 이미지에 미리 들어 있어야 한다(Dockerfile 의 TORCH_HOME 선적재).
+        #
+        # torchvision 은 캐시에 없으면 download.pytorch.org 로 나가는데, 그 요청에
+        # 타임아웃이 없다. 런타임 클러스터는 NAT 가 없어 그 자리에서 응답 없이
+        # 매달린다 - 2026-09-03 PoC 에서 첫 추론이 9분 넘게 걸리고도 안 끝났다.
+        # 없으면 매달리는 대신 즉시, 원인이 드러나는 문장으로 실패한다.
+        import os
+        weights = DenseNet121_Weights.IMAGENET1K_V1
+        ckpt = os.path.join(torch.hub.get_dir(), "checkpoints", os.path.basename(weights.url))
+        if not os.path.isfile(ckpt) or os.path.getsize(ckpt) == 0:
+            raise RuntimeError(
+                f"DenseNet121 가중치가 이미지에 없다: {ckpt}. 런타임은 인터넷이 없으므로 "
+                "빌드 시점에 넣어야 한다(services/xray-rag/Dockerfile 의 TORCH_HOME 선적재)."
+            )
+        backbone = densenet121(weights=weights)
         backbone.eval()
         for p in backbone.parameters():
             p.requires_grad_(False)
