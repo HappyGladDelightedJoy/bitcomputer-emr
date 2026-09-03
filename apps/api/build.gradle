@@ -10,6 +10,27 @@ group = 'com.example'
 version = '0.0.1-SNAPSHOT'
 description = 'BitComputer'
 
+// Spring Boot BOM 이 물고 오는 버전을 CVE 수정본으로 덮는다.
+//
+// Boot 3.5.6 의 기본값에 CRITICAL 이 걸려 CI 스캔 게이트가 이미지를 막았다.
+// 인증·서블릿 컨테이너·템플릿 엔진이라 넘길 수 있는 자리가 아니다:
+//
+//   CVE-2026-65182, CVE-2026-41293  tomcat-embed-core
+//   CVE-2026-22732                  spring-security-web
+//   CVE-2026-40477, CVE-2026-41901  thymeleaf, thymeleaf-spring6
+//
+// Boot 자체를 올리지 않는 이유: 마이너 업그레이드는 BOM 전체를 움직여
+// 영향 범위가 넓다. 셋 다 패치 릴리스라 API 변경이 없다.
+//
+// **Boot 를 올릴 때는 이 세 줄을 지운다.** 남겨 두면 새 BOM 이 더 높은
+// 버전을 가져와도 여기서 다시 낮춰 버린다.
+// 10.1.58 은 Maven Central 에 없다. CVE 공지에는 그 번호가 적혀 있지만
+// 실제로는 건너뛰고 10.1.59 가 배포됐다 - 공지의 버전을 그대로 믿으면
+// 의존성 해석이 FAILED 로 끝난다.
+ext['tomcat.version'] = '10.1.59'
+ext['spring-security.version'] = '6.5.9'
+ext['thymeleaf.version'] = '3.1.5.RELEASE'
+
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(23)
