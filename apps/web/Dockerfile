@@ -44,11 +44,16 @@ FROM node:22-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
-RUN corepack enable
-COPY --from=build /app/package.json /app/yarn.lock ./
+# runner 는 yarn 을 쓰지 않는다.
+#
+# yarn berry 는 .yarnrc.yml 과 .yarn/releases 가 있어야 도는데, runner 에
+# 그걸 복사하면 또 하나의 의존이 된다. next 바이너리는 node_modules 에 이미
+# 있으므로 직접 부른다 - yarn start 가 "project doesn't seem to have been
+# installed" 로 죽던 문제가 사라진다(2026-09-03 dr stack).
+COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/.next ./.next
 COPY --from=build /app/public ./public
 
 EXPOSE 3000
-CMD ["yarn", "start", "-p", "3000"]
+CMD ["node_modules/.bin/next", "start", "-p", "3000"]
