@@ -457,14 +457,44 @@ jobs:
         if: steps.gate.outputs.push == 'true'
         uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd  # v2
 
-      - id: build
+      # buildx 를 docker-container 드라이버로 띄운다. 기본 docker 드라이버는
+      # type=gha 캐시 백엔드를 지원하지 않는다.
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e  # v4.3.0
+
+      - id: ref
         run: |
           set -euo pipefail
           REG="${{ steps.ecr.outputs.registry }}"
           # 레지스트리를 모르는 단계(OIDC 미설정)에서도 빌드는 한다.
           [ -n "$REG" ] || REG="local"
-          REF="$REG/${{ env.ECR_NAMESPACE }}/${{ matrix.service }}:sha-${GITHUB_SHA::7}"
-          docker build -f "${{ steps.ctx.outputs.dockerfile }}" -t "$REF" "${{ steps.ctx.outputs.context }}"
+          echo "ref=$REG/${{ env.ECR_NAMESPACE }}/${{ matrix.service }}:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      # 레이어 캐시를 GitHub Actions 캐시에 둔다. 서비스마다 scope 를 나눈다 -
+      # 한 스코프에 다 넣으면 xraygraph 의 torch 레이어(2GB 안팎)가 다른 서비스
+      # 캐시를 밀어낸다. 레포 캐시 상한은 10GB 라 mode=max 여도 오래된 것부터
+      # 비워진다 - 캐시 미스는 느려질 뿐 결과가 달라지지는 않는다.
+      #
+      # load:true 로 로컬 docker 에 싣는다. 뒤의 Trivy 스캔과 push 가 "방금
+      # 빌드한 그 이미지" 를 보게 하려는 것이다 - 액션이 바로 push 하면 스캔이
+      # 레지스트리의 것을 다시 당겨야 하고 게이트가 push 뒤로 밀린다.
+      # provenance 를 끈다. 켜면 매니페스트 리스트가 되어 아래 digest 교차확인이
+      # 단일 이미지 digest 와 어긋난다.
+      - id: buildx
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7.3.0
+        with:
+          context: ${{ steps.ctx.outputs.context }}
+          file: ${{ steps.ctx.outputs.dockerfile }}
+          tags: ${{ steps.ref.outputs.ref }}
+          load: true
+          push: false
+          provenance: false
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - id: build
+        run: |
+          set -euo pipefail
+          REF="${{ steps.ref.outputs.ref }}"
           echo "ref=$REF" >> "$GITHUB_OUTPUT"
           echo "image_id=$(docker image inspect -f '{{.Id}}' "$REF")" >> "$GITHUB_OUTPUT"
 
