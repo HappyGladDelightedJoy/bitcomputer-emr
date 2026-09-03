@@ -12,7 +12,10 @@ from dataclasses import dataclass, field
 
 # 상류 제공자 이름. 실제 구현 등록은 app/providers/__init__.py 가 소유한다.
 PROVIDER_OPENAI = "openai"
+# Bedrock 의 OpenAI 호환 경로(/openai/v1). Bearer 키. **OpenAI 모델 전용이다.**
 PROVIDER_BEDROCK = "bedrock"
+# Bedrock 네이티브 Converse. SigV4. Claude·Nova·gpt-oss 는 이쪽으로만 부른다.
+PROVIDER_BEDROCK_CONVERSE = "bedrock-converse"
 
 
 @dataclass(frozen=True)

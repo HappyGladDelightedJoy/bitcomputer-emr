@@ -41,6 +41,8 @@ class OpenAIProvider(Provider):
             headers=headers,
             body=payload,
             auth_mode=AUTH_MODE,
+            # OpenAI 호환 표면은 본문에 모델을 싣는다. 그 값이 곧 나간 모델이다.
+            model=str(payload.get("model", "")),
         )
 
     def read_usage(self, body: Dict[str, Any]) -> RawUsage:

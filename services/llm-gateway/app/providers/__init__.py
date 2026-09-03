@@ -9,19 +9,30 @@ from __future__ import annotations
 
 from typing import Callable, Dict
 
-from app.config import PROVIDER_BEDROCK, PROVIDER_OPENAI, Settings
+from app.config import (
+    PROVIDER_BEDROCK,
+    PROVIDER_BEDROCK_CONVERSE,
+    PROVIDER_OPENAI,
+    Settings,
+)
 from app.providers.base import (
     Provider,
     ProviderConfigError,
     UnresolvedProvider,
 )
 from app.providers.bedrock import BedrockProvider
+from app.providers.bedrock_converse import BedrockConverseProvider
 from app.providers.openai import OpenAIProvider
 
-# 새 제공자는 여기에 등록한다. 네이티브 표면(Converse 등)도 같은 자리에 들어온다.
+# 새 제공자는 여기에 등록한다.
+#
+# bedrock 과 bedrock-converse 는 같은 서비스의 **다른 표면**이다. 하나로 합치지
+# 않는다 - 인증(Bearer vs SigV4)도 요청·응답 모양도 다르고, 무엇보다 서빙하는
+# 모델 집합이 겹치지 않는다. OpenAI 모델은 전자에만, Claude·Nova 는 후자에만 있다.
 REGISTRY: Dict[str, Callable[..., Provider]] = {
     PROVIDER_OPENAI: OpenAIProvider,
     PROVIDER_BEDROCK: BedrockProvider,
+    PROVIDER_BEDROCK_CONVERSE: BedrockConverseProvider,
 }
 
 
