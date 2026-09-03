@@ -55,5 +55,16 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/.next ./.next
 COPY --from=build /app/public ./public
 
+# base image 에 딸려 오는 전역 npm·corepack 을 지운다.
+#
+# runner 는 next 를 node 로 직접 부르므로 npm 도 corepack 도 쓰지 않는다. 그런데
+# node:22-slim 의 /usr/local/lib/node_modules/npm 이 tar 7.5.11 을 번들하는데,
+# 이게 CVE-2026-59873(CRITICAL, 7.5.19 에서 패치)이라 스캔 게이트가 이미지를
+# 막았다(2026-09-03 main #22). 우리 앱 트리의 tar 은 7.5.22 로 이미 깨끗하다 -
+# 막은 건 애플리케이션이 아니라 base image 가 얹은 도구였다. 쓰지 않는 도구를
+# 지우면 pacote·sigstore 등 npm 번들 HIGH 들도 함께 사라진다.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+    /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
+
 EXPOSE 3000
 CMD ["node_modules/.bin/next", "start", "-p", "3000"]

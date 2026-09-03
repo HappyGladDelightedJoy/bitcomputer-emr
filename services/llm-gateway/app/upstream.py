@@ -60,9 +60,18 @@ async def call_upstream(
     while True:
         attempts += 1
         try:
-            response = await client.post(
-                request.url, headers=dict(request.headers), json=request.body
-            )
+            # 서명이 본문 바이트에 걸린 제공자(SigV4)는 서명한 바이트를 그대로
+            # 실어 온다. `json=` 로 다시 직렬화하면 구분자 공백이 달라져 서명이
+            # 어긋난다(2026-09-03 Bedrock 403). 그 바이트를 손대지 않고 보낸다.
+            # Content-Type 은 서명 헤더에 이미 있으므로 httpx 가 덧붙이지 않는다.
+            if request.body_bytes is not None:
+                response = await client.post(
+                    request.url, headers=dict(request.headers), content=request.body_bytes
+                )
+            else:
+                response = await client.post(
+                    request.url, headers=dict(request.headers), json=request.body
+                )
         except httpx.HTTPError as exc:
             last_status = None
             last_detail = f"connection error: {type(exc).__name__}"

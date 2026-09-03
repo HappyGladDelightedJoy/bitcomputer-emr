@@ -13,6 +13,15 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends default-mysql-client \
  && rm -rf /var/lib/apt/lists/*
 
+# RDS 의 CA 번들. Debian 의 default-mysql-client 는 MariaDB 클라이언트이고,
+# 이 계열은 서버 인증서를 기본으로 검증한다. RDS 인증서는 Amazon 자체 CA 로
+# 서명돼 있어 시스템 신뢰 저장소에 없다 - 번들을 안 주면 적재 Job 이
+#   ERROR 2026 (HY000): TLS/SSL error: self-signed certificate in certificate chain
+# 으로 죽는다(2026-09-03 EKS PoC). 검증을 끄는 대신 CA 를 준다. 로컬 compose 의
+# 평문 MySQL 은 MYSQL_SSL_CA 를 비워 두면 그대로 붙는다(seed.sh 참조).
+ADD https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /etc/ssl/rds/global-bundle.pem
+ENV MYSQL_SSL_CA=/etc/ssl/rds/global-bundle.pem
+
 WORKDIR /seed
 
 COPY services/seeder/requirements.txt ./requirements.txt

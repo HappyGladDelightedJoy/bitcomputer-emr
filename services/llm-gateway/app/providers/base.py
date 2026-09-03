@@ -57,6 +57,17 @@ class UpstreamRequest:
     # 규칙 - 무엇을 했는지는 설정이 아니라 실행 경로에서 나와야 한다 - 를
     # 모델 이름에도 적용한다. 요청을 만든 제공자가 직접 채운다.
     model: str
+    # 서명이 본문 바이트에 걸리는 제공자를 위한, **서명한 그 바이트 그대로**.
+    #
+    # SigV4 는 payload 해시를 서명에 넣는다. 그래서 서명한 바이트와 전송하는
+    # 바이트가 한 글자라도 다르면 403 이 난다. httpx 의 `json=` 는 본문을 다시
+    # 직렬화하는데, 그 결과가 botocore 가 서명한 `json.dumps(body)` 와 구분자
+    # 공백에서 갈린다(`{"a": 1}` vs `{"a":1}`) - 요청은 나가지만 서명이 어긋난다.
+    #
+    # 이 값이 있으면 upstream 은 재직렬화하지 않고 이 바이트를 그대로 보낸다.
+    # 본문을 서명하지 않는 제공자(OpenAI·Bedrock OpenAI 호환)는 None 으로 두고,
+    # upstream 이 기존처럼 body 를 직렬화한다.
+    body_bytes: Optional[bytes] = None
 
 
 @dataclass(frozen=True)
