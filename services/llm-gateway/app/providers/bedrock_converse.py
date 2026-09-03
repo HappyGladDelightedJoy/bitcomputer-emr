@@ -201,6 +201,10 @@ class BedrockConverseProvider(Provider):
             auth_mode=AUTH_MODE,
             # 본문이 아니라 URL 경로에 실린다. 그래서 명시적으로 채운다.
             model=self._model,
+            # 서명이 payload 해시에 걸린다. upstream 이 body 를 다시 직렬화하면
+            # 구분자 공백 차이로 바이트가 달라져 서명이 어긋난다(403). 서명한
+            # 바로 그 바이트를 실어 보내 재직렬화를 막는다.
+            body_bytes=raw,
         )
 
     def _sign(self, raw_body: bytes) -> Dict[str, str]:

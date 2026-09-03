@@ -113,6 +113,38 @@ def test_bedrock_converse_selected_by_env(
         assert "%3A" in req.url and f"/model/{model}/converse" not in req.url
 
 
+# ---------- 서명한 바이트를 그대로 보낸다 ----------
+
+
+def test_bedrock_carries_signed_bytes_not_dict(
+    monkeypatch: pytest.MonkeyPatch, fake_sigv4: None
+) -> None:
+    """SigV4 는 payload 해시를 서명한다. 전송이 본문을 다시 직렬화하면 구분자
+    공백 차이로 바이트가 달라져 403 이 난다(2026-09-03 Nova 실측).
+
+    그래서 제공자는 서명한 그 바이트를 body_bytes 로 실어야 하고, 그것은
+    httpx 의 compact 직렬화와 실제로 달라야 한다 - 같다면 이 버그를 못 잡는다.
+    """
+    import json as _json
+
+    p = _bedrock(monkeypatch, NOVA_PRO)
+    req = p.build_request(p.normalize_params(dict(CALLER_PAYLOAD))[0])
+    assert req.body_bytes == _json.dumps(req.body).encode("utf-8")
+    # httpx(json=)가 만들 compact 바이트. 이것과 같으면 서명이 어긋난 적이 없다는
+    # 뜻이 아니라, 이 테스트가 회귀를 못 본다는 뜻이다.
+    compact = _json.dumps(req.body, separators=(",", ":")).encode("utf-8")
+    assert req.body_bytes != compact
+
+
+def test_openai_leaves_body_bytes_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    """본문을 서명하지 않는 제공자는 upstream 이 직렬화하도록 None 으로 둔다."""
+    monkeypatch.setenv("LLM_UPSTREAM_PROVIDER", "openai")
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    p = build_provider(load_settings())
+    req = p.build_request(p.normalize_params(dict(CALLER_PAYLOAD))[0])
+    assert req.body_bytes is None
+
+
 # ---------- 실행 사실이 설정이 아니라 요청에서 나온다 ----------
 
 
