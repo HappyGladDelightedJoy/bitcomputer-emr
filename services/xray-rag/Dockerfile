@@ -21,6 +21,21 @@ COPY requirements.txt /app/requirements.txt
 # 그대로 잡는다.
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel  && pip install --no-cache-dir -r requirements.txt
 
+# ImageNet DenseNet121 가중치를 **빌드 시점에** 이미지에 넣는다.
+#
+# torchvision 은 `densenet121(weights=IMAGENET1K_V1)` 첫 호출에서 가중치를
+# download.pytorch.org 에서 받는다. 런타임 클러스터에는 NAT 가 없어 그 요청이
+# 라우트 없이 매달리고, 첫 추론이 응답 없이 9분 넘게 걸렸다(2026-09-03 PoC).
+# 시더 Job 은 NAT 를 지우기 전에 돌아 이 의존이 드러나지 않았다.
+#
+# TORCH_HOME 을 고정해 캐시 위치를 이미지 안으로 못박는다. 기본값(~/.cache/torch)은
+# 실행 사용자·HOME 에 따라 달라져 "빌드 때 받았는데 런타임이 다른 곳을 본다" 가
+# 생긴다. 코드 쪽(torch_embedding_model.py)은 이 캐시가 없으면 매달리지 않고
+# 즉시 실패한다.
+ENV TORCH_HOME=/app/.torch
+RUN python -c "from torchvision.models import densenet121, DenseNet121_Weights; densenet121(weights=DenseNet121_Weights.IMAGENET1K_V1)" \
+ && ls -l /app/.torch/hub/checkpoints/
+
 COPY app /app/app
 COPY scripts /app/scripts
 COPY pytest.ini /app/pytest.ini

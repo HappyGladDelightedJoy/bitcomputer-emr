@@ -92,7 +92,21 @@ class TorchDenseNetEmbedding:
         self.dim = dim
         self.image_size = image_size
 
-        backbone = densenet121(weights=DenseNet121_Weights.IMAGENET1K_V1)
+        # 가중치는 이미지에 미리 들어 있어야 한다(Dockerfile 의 TORCH_HOME 선적재).
+        #
+        # torchvision 은 캐시에 없으면 download.pytorch.org 로 나가는데, 그 요청에
+        # 타임아웃이 없다. 런타임 클러스터는 NAT 가 없어 그 자리에서 응답 없이
+        # 매달린다 - 2026-09-03 PoC 에서 첫 추론이 9분 넘게 걸리고도 안 끝났다.
+        # 없으면 매달리는 대신 즉시, 원인이 드러나는 문장으로 실패한다.
+        import os
+        weights = DenseNet121_Weights.IMAGENET1K_V1
+        ckpt = os.path.join(torch.hub.get_dir(), "checkpoints", os.path.basename(weights.url))
+        if not os.path.isfile(ckpt) or os.path.getsize(ckpt) == 0:
+            raise WeightsMissingError(
+                f"DenseNet121 가중치가 이미지에 없다: {ckpt}. 런타임은 인터넷이 없으므로 "
+                "빌드 시점에 넣어야 한다(services/xray-rag/Dockerfile 의 TORCH_HOME 선적재)."
+            )
+        backbone = densenet121(weights=weights)
         backbone.eval()
         for p in backbone.parameters():
             p.requires_grad_(False)
@@ -157,9 +171,20 @@ class TorchDenseNetEmbedding:
         return (v / n).astype(np.float32)
 
 
+class WeightsMissingError(RuntimeError):
+    """이미지에 있어야 할 가중치가 없다.
+
+    torch 가 없어서(로컬 개발) mock 으로 떨어지는 것과는 다르다. 이건 빌드
+    결함이고, mock 으로 가리면 유사 사례 검색이 틀린 채 200 을 낸다.
+    """
+
+
 def build_torch_embedding_model(dim: int, image_size: int) -> Optional[TorchDenseNetEmbedding]:
     try:
         return TorchDenseNetEmbedding(dim=dim, image_size=image_size)
+    except WeightsMissingError:
+        # mock 으로 가리지 않는다. 파드가 죽어야 이미지 결함이 드러난다.
+        raise
     except Exception as e:  # pragma: no cover
         print(f"[ml] torch embedding model unavailable, falling back to mock: {e}")
         return None
