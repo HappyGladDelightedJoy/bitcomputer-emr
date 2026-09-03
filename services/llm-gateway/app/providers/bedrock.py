@@ -95,6 +95,7 @@ class BedrockProvider(Provider):
             headers=headers,
             body=payload,
             auth_mode=auth_mode,
+            model=str(payload.get("model", "")),
         )
 
     def read_usage(self, body: Dict[str, Any]) -> RawUsage:

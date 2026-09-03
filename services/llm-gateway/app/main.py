@@ -146,7 +146,12 @@ async def chat_completions(request: Request) -> JSONResponse:
     # 계측이 보는 모든 제공자 사실은 여기서 한 번 도출된다. 설정을 다시 읽지 않는다.
     execution = facts_for(provider, upstream_request)
     # 실제로 보낸 모델 ID. 호출자가 보낸 것이 아니라 상류로 나간 것이다.
-    sent_model = str(upstream_request.body.get("model", settings.model))
+    #
+    # 요청을 만든 제공자가 채운 값을 그대로 읽는다. 예전에는 여기서
+    # `body["model"]` 을 봤는데, Converse 는 모델을 URL 경로에 싣기 때문에
+    # 본문에 그 키가 없다 - 그러면 설정값으로 떨어져 Nova 를 부르고도 계측에는
+    # `gpt-5.6-luna` 로 남는다.
+    sent_model = upstream_request.model or settings.model
 
     async with make_upstream_client(timeout=settings.timeout_seconds) as client:
         try:

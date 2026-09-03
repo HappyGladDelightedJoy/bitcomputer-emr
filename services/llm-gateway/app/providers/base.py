@@ -46,6 +46,17 @@ class UpstreamRequest:
     headers: Mapping[str, str] = field(repr=False)
     body: Dict[str, Any]
     auth_mode: str
+    # 상류로 실제로 나간 모델 ID.
+    #
+    # **본문에서 추측하지 않는다.** OpenAI 호환 표면은 `body["model"]` 에 싣지만
+    # Converse 는 URL 경로에 싣는다 - 본문을 읽으면 Converse 에서 None 이 되어
+    # 설정값(LLM_MODEL)으로 떨어진다. 그러면 Nova 를 불러도 계측에는
+    # `gpt-5.6-luna` 로 남는, 요청은 성공하는데 기록만 틀린 상태가 된다.
+    #
+    # 이 프로젝트가 provider·engineStatus·embeddingVersion 에서 반복해 겪은
+    # 규칙 - 무엇을 했는지는 설정이 아니라 실행 경로에서 나와야 한다 - 를
+    # 모델 이름에도 적용한다. 요청을 만든 제공자가 직접 채운다.
+    model: str
 
 
 @dataclass(frozen=True)

@@ -19,13 +19,22 @@ flask-cors==4.0.0
 # 이 주석만 있고 실제로는 PyPI 기본(CUDA)이 들어와 둘이 어긋나 있었다.
 torch>=2.11.0,<2.12
 torchvision>=0.26.0,<0.27
-# PyG 확장(torch-scatter 등): PyPI만 쓰면 소스 빌드가 되며 격리 환경에서 torch 미설치로 실패합니다.
-# GPU를 쓰면 https://data.pyg.org/whl/ 에서 설치 중인 torch와 같은 줄(예: torch-2.11.0+cu128.html)으로 바꾸세요.
---find-links https://data.pyg.org/whl/torch-2.11.0+cpu.html
+# torch-geometric 은 PyPI 순수 파이썬 휠이라 추가 인덱스가 필요 없다.
+#
+# **예전에는 --find-links 로 data.pyg.org 를 가리켰다.** 그 호스트가 죽으면서
+# CI 가 통째로 실패했다(2026-09-03). 확인해 보니 그 인덱스는 컴파일 확장인
+# torch-scatter / torch-sparse / torch-cluster 때문에 있었는데, **셋 다 이
+# 저장소에서 import 하는 곳이 없다.** torch_sparse 로 잡히던 것은
+# `scipy_to_torch_sparse` 라는 함수 이름이었다.
+#
+# PyG 2.3 부터 그 확장들은 선택이고 순수 파이썬 구현이 기본으로 들어 있다.
+# 셋을 빼면 --find-links 도 필요 없어지고, 외부 호스트 하나에 대한 의존이
+# 사라진다.
+#
+# torch-geometric 자체는 HybridGNet 분할 모델이 쓴다. 다만 그 import 는
+# try/except 로 감싼 선택 기능이라(dataloader_chexpert.py:38) 없으면 마스킹만
+# 꺼진다.
 torch-geometric
-torch-scatter
-torch-sparse
-torch-cluster
 Pillow>=10.0.0
 numpy>=1.24.0
 scipy>=1.10.0

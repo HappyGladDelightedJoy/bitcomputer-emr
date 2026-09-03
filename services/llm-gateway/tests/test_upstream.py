@@ -21,6 +21,7 @@ def _request(api_key: str = "k", url: str = URL) -> UpstreamRequest:
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         body=PAYLOAD,
         auth_mode="bearer:openai_api_key",
+        model=str(PAYLOAD.get("model", "")),
     )
 
 
@@ -200,6 +201,7 @@ async def test_request_is_sent_verbatim():
         headers={"Authorization": "Bearer bedrock-key", "Content-Type": "application/json"},
         body={"model": "global.openai.gpt-5.6-luna", "messages": []},
         auth_mode="bearer:bedrock_api_key",
+        model="global.openai.gpt-5.6-luna",
     )
     async with _client(handler) as client:
         await call_upstream(client, request=request, max_retries=0, sleep=_noop_sleep)
@@ -218,5 +220,6 @@ def test_request_repr_does_not_leak_headers():
         headers={"Authorization": "Bearer super-secret-key"},
         body=PAYLOAD,
         auth_mode="bearer:openai_api_key",
+        model=str(PAYLOAD.get("model", "")),
     )
     assert "super-secret-key" not in repr(request)

@@ -4,8 +4,109 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# 전역은 읽기만. 필요한 잡에서만 연다.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-northeast-2
+  ECR_NAMESPACE: emr
 
 jobs:
+  # 무엇이 바뀌었는가.
+  #
+  # 이 잡이 없으면 문서 한 줄만 고쳐도 서비스 일곱 개가 전부 빌드된다.
+  # MSA 로 나눈 이유의 절반이 "바뀐 것만 건드린다" 인데 CI 가 그것을 버리고
+  # 있었다.
+  #
+  # **`services` 는 화이트리스트로만 뽑는다.** 필터 이름이 그대로 서비스
+  # 이름으로 새어 들어가면 존재하지 않는 ECR 저장소로 push 를 시도하게 된다.
+  changes:
+    name: 변경 판정
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      services: ${{ steps.matrix.outputs.services }}
+      # **filter 가 아니라 matrix 에서 받는다.** filter 는 "그 경로가 바뀌었나"
+      # 만 답한다. 워크플로 자체가 바뀌면 전 서비스를 돌려야 하는데, filter 를
+      # 그대로 쓰면 services 만 전부가 되고 api·web 은 건너뛰어진다 - 규칙이
+      # 반만 적용되는 상태다(2026-09-03 PR #4 에서 실제로 그랬다).
+      api: ${{ steps.matrix.outputs.api }}
+      web: ${{ steps.matrix.outputs.web }}
+      python: ${{ steps.matrix.outputs.python }}
+      compose: ${{ steps.filter.outputs.compose }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - id: filter
+        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad  # v3
+        with:
+          # 필터 이름 = ECR 저장소 이름(emr/<이름>). 빌드 컨텍스트는 아래
+          # matrix 스텝의 CONTEXTS 가 들고 있다 - 이름과 경로가 다른 것이
+          # 넷이라(apps/api, apps/web, services/xray-rag, radiology-legacy)
+          # 한쪽만 고치면 조용히 어긋난다.
+          filters: |
+            ci:
+              - '.github/workflows/ci.yml'
+            compose:
+              - 'infra/**'
+              - 'tests/e2e/**'
+            spring-boot:      ['apps/api/**']
+            frontend:         ['apps/web/**']
+            prescription:     ['services/prescription/**']
+            llm-gateway:      ['services/llm-gateway/**']
+            validation-agent: ['services/validation-agent/**']
+            xraygraph:        ['services/xray-rag/**']
+            flask-radiology:  ['services/radiology-legacy/**']
+            # 시더는 빌드 컨텍스트가 레포 루트다. 원본 엑셀과 그래프 ETL 을
+            # 함께 담기 때문이라, 그 둘이 바뀌어도 다시 구워야 한다.
+            seeder:
+              - 'services/seeder/**'
+              - 'apps/api/*.xlsx'
+              - 'apps/api/scripts/**'
+              - 'packages/graph-etl/**'
+
+      - id: matrix
+        env:
+          FILTERS: ${{ toJson(steps.filter.outputs) }}
+          CI_CHANGED: ${{ steps.filter.outputs.ci }}
+        run: |
+          set -euo pipefail
+          ALL='["spring-boot","frontend","prescription","llm-gateway","validation-agent","xraygraph","flask-radiology","seeder"]'
+          PY_ALL='["prescription","llm-gateway","validation-agent","xray-rag","radiology-legacy"]'
+          if [ "$CI_CHANGED" = "true" ]; then
+            # 워크플로 자체가 바뀌면 전부 돈다. 바뀐 규칙이 모든 서비스에
+            # 적용되는지는 전부 돌려 봐야 안다.
+            SERVICES="$ALL"; PYTHON="$PY_ALL"
+          else
+            SERVICES=$(echo "$FILTERS" | jq -c --argjson all "$ALL"               '[to_entries[] | select(.value == "true") | .key] | map(select(. as $k | $all | index($k)))')
+            # 파이썬 테스트 잡은 디렉터리 이름을 쓴다. 서비스 이름과 다른
+            # 둘(xraygraph->xray-rag, flask-radiology->radiology-legacy)을 옮긴다.
+            PYTHON=$(echo "$SERVICES" | jq -c '[.[] | select(. as $s | ["prescription","llm-gateway","validation-agent","xraygraph","flask-radiology"] | index($s))
+                     | if . == "xraygraph" then "xray-rag" elif . == "flask-radiology" then "radiology-legacy" else . end]')
+          fi
+          # api·web 도 같은 목록에서 뽑는다. 판정 결과가 한 곳에서만 나온다.
+          #
+          # jq 대신 셸 패턴으로 본다. SERVICES 는 따옴표로 감싼 문자열만 든
+          # 평평한 JSON 배열이라 이 매칭이 정확하고, 로컬에서 그대로 시험할 수
+          # 있다 - jq 의 index() 반환 규약을 기억에 의존해 쓰지 않는다.
+          case "$SERVICES" in *'"spring-boot"'*) API=true ;; *) API=false ;; esac
+          case "$SERVICES" in *'"frontend"'*)    WEB=true ;; *) WEB=false ;; esac
+          echo "services=$SERVICES" >> "$GITHUB_OUTPUT"
+          echo "python=$PYTHON"     >> "$GITHUB_OUTPUT"
+          echo "api=$API"           >> "$GITHUB_OUTPUT"
+          echo "web=$WEB"           >> "$GITHUB_OUTPUT"
+          echo "빌드 대상: $SERVICES"
+          echo "파이썬 테스트: $PYTHON"
+
   secrets:
     name: gitleaks
     runs-on: ubuntu-latest
@@ -23,7 +124,7 @@ jobs:
       # 실패하거나, 더 나쁘게는 어제 잡히던 것이 오늘 안 잡힌다.
       GITLEAKS_VERSION: 8.30.1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           # 전체 이력을 훑으므로 얕은 클론으로는 안 된다.
           fetch-depth: 0
@@ -52,14 +153,16 @@ jobs:
 
   api:
     name: apps/api
+    needs: changes
+    if: needs.changes.outputs.api == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3  # v4
         with:
           distribution: temurin
           java-version: '23'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947  # v4
       - name: test
         working-directory: apps/api
         # PatientServiceImplTest(2), WaitingServiceImplTest(1)는 Task 14 이전부터
@@ -70,10 +173,12 @@ jobs:
 
   web:
     name: apps/web
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
           node-version: '22'
       - name: enable corepack
@@ -96,14 +201,16 @@ jobs:
 
   services:
     name: services/${{ matrix.service }}
+    needs: changes
+    if: needs.changes.outputs.python != '[]'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        service: [xray-rag, prescription, validation-agent, radiology-legacy, llm-gateway]
+        service: ${{ fromJson(needs.changes.outputs.python) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: '3.11'
       - name: install
@@ -121,10 +228,18 @@ jobs:
   e2e:
     name: compose e2e
     runs-on: ubuntu-latest
-    needs: [api, web, services]
+    needs: [changes, api, web, services]
+    # 앞선 잡이 건너뛰어도(skipped) 돈다. compose 나 앱이 하나라도 바뀌면
+    # 통합 경로는 확인해야 한다 - 계약은 서비스를 가로지른다.
+    if: |
+      always()
+      && needs.api.result != 'failure'
+      && needs.web.result != 'failure'
+      && needs.services.result != 'failure'
+      && (needs.changes.outputs.services != '[]' || needs.changes.outputs.compose == 'true')
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: '3.11'
       - name: write .env
@@ -176,7 +291,14 @@ jobs:
   dr:
     name: dr stack
     runs-on: ubuntu-latest
-    needs: [api, web]
+    needs: [changes, api, web]
+    if: |
+      always()
+      && needs.api.result != 'failure'
+      && needs.web.result != 'failure'
+      && (needs.changes.outputs.api == 'true'
+          || needs.changes.outputs.web == 'true'
+          || needs.changes.outputs.compose == 'true')
     # DR 스택이 실제로 뜨는지 본다.
     #
     # 이 잡이 없으면, Spring 에 RabbitMQ·ArangoDB 의존이 하나 늘어도
@@ -186,7 +308,7 @@ jobs:
     # e2e 잡과 달리 AI 서비스를 하나도 빌드하지 않으므로 러너 디스크와
     # 시간에 여유가 있다(전체 14.4GB 중 4.5GB 만 쓴다).
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: write .env
         working-directory: infra
         run: |
@@ -253,3 +375,200 @@ jobs:
         if: failure()
         working-directory: infra
         run: docker compose -f docker-compose.dr.yml -p bitcomputer-dr logs --tail 200
+
+  # 빌드 1회 -> 그 이미지를 스캔 -> 그 이미지를 push.
+  #
+  # 셋이 같은 이미지를 가리키는지 **이미지 ID 로 대조한다.** 빌드와 스캔이
+  # 다른 이미지를 봤는데 초록으로 끝나면 "스캔 통과" 라는 문장이 아무 뜻도
+  # 없어진다.
+  #
+  # PR 에서는 돌지 않는다 - 병합 안 된 코드의 이미지를 IMMUTABLE 태그로
+  # 레지스트리에 남기지 않는다.
+  build-push:
+    name: build ${{ matrix.service }}
+    needs: [changes, secrets, api, web, services]
+    if: |
+      always()
+      && needs.secrets.result == 'success'
+      && needs.api.result != 'failure'
+      && needs.web.result != 'failure'
+      && needs.services.result != 'failure'
+      && needs.changes.outputs.services != '[]'
+      && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJson(needs.changes.outputs.services) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      # 서비스 이름과 빌드 컨텍스트가 다른 것이 넷이다. 여기 한 곳에서만 옮긴다.
+      - id: ctx
+        run: |
+          set -euo pipefail
+          # 시더만 컨텍스트가 레포 루트다. 원본 엑셀(apps/api)과 그래프
+          # ETL(packages/graph-etl)을 이미지에 담아야 하는데, 도커는 컨텍스트
+          # 밖의 파일을 COPY 하지 못한다.
+          case "${{ matrix.service }}" in
+            spring-boot)      C=apps/api;                  D=apps/api/Dockerfile ;;
+            frontend)         C=apps/web;                  D=apps/web/Dockerfile ;;
+            xraygraph)        C=services/xray-rag;         D=services/xray-rag/Dockerfile ;;
+            flask-radiology)  C=services/radiology-legacy; D=services/radiology-legacy/Dockerfile ;;
+            seeder)           C=.;                         D=services/seeder/Dockerfile ;;
+            *)                C=services/${{ matrix.service }}; D=services/${{ matrix.service }}/Dockerfile ;;
+          esac
+          [ -f "$D" ] || { echo "::error::$D 가 없다"; exit 1; }
+          echo "context=$C"    >> "$GITHUB_OUTPUT"
+          echo "dockerfile=$D" >> "$GITHUB_OUTPUT"
+
+      # 여기서 멈추는지 명시한다.
+      #
+      # 변수가 비어서 push 가 조용히 건너뛰어졌는데 잡은 초록인 상황을 막는다.
+      # OIDC 롤이 아직 없으면 빌드·스캔까지가 이 런의 성과이고, 그 사실이
+      # 로그에 남아야 한다.
+      - id: gate
+        run: |
+          if [ -n "${{ vars.AWS_CI_ROLE_ARN }}" ]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "push=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::push NOT_RUN - vars.AWS_CI_ROLE_ARN 미설정. 빌드와 스캔만 수행한다."
+          fi
+
+      - name: AWS 자격 (OIDC)
+        if: steps.gate.outputs.push == 'true'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a  # v4
+        with:
+          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        if: steps.gate.outputs.push == 'true'
+        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd  # v2
+
+      - id: build
+        run: |
+          set -euo pipefail
+          REG="${{ steps.ecr.outputs.registry }}"
+          # 레지스트리를 모르는 단계(OIDC 미설정)에서도 빌드는 한다.
+          [ -n "$REG" ] || REG="local"
+          REF="$REG/${{ env.ECR_NAMESPACE }}/${{ matrix.service }}:sha-${GITHUB_SHA::7}"
+          docker build -f "${{ steps.ctx.outputs.dockerfile }}" -t "$REF" "${{ steps.ctx.outputs.context }}"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "image_id=$(docker image inspect -f '{{.Id}}' "$REF")" >> "$GITHUB_OUTPUT"
+
+      - name: 스캔 대상이 방금 빌드한 그 이미지인지
+        run: |
+          set -euo pipefail
+          ACTUAL="$(docker image inspect -f '{{.Id}}' '${{ steps.build.outputs.ref }}')"
+          [ "$ACTUAL" = "${{ steps.build.outputs.image_id }}" ] \
+            || { echo "::error::스캔 대상 이미지 ID 가 빌드 결과와 다르다"; exit 1; }
+
+      - name: 스캔 증거 디렉터리
+        run: mkdir -p "$RUNNER_TEMP/scan"
+
+      - name: Trivy (원본 JSON)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          image-ref: ${{ steps.build.outputs.ref }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          format: json
+          output: ${{ runner.temp }}/scan/trivy.json
+          exit-code: '0'
+
+      - name: SBOM (CycloneDX)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          image-ref: ${{ steps.build.outputs.ref }}
+          scanners: vuln
+          format: cyclonedx
+          output: ${{ runner.temp }}/scan/sbom.cdx.json
+          exit-code: '0'
+
+      # "그때 취약점 N건" 이 의미를 가지려면 어느 스캐너·어느 DB 로 봤는지가
+      # 함께 남아야 한다. 그것이 없으면 나중에 재현도 반박도 못 한다.
+      - name: 스캐너·취약점 DB 메타데이터
+        run: |
+          set -euo pipefail
+          trivy --version --format json > "$RUNNER_TEMP/scan/trivy-version.json" 2>/dev/null \
+            || trivy --version > "$RUNNER_TEMP/scan/trivy-version.txt"
+          (cd "$RUNNER_TEMP/scan" && sha256sum ./* > SHA256SUMS.txt)
+
+      # 게이트는 **수정 버전이 있는** 것만 막는다.
+      #
+      # 패치가 없는 CVE 로 빌드를 멈추면 우리가 할 수 있는 일이 없는데 파이프만
+      # 막힌다. 대신 무엇을 봐줬는지 로그에 남긴다 - 조용히 넘어가지 않는다.
+      - name: 스캔 게이트
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs=require("fs");
+            const p=process.env.RUNNER_TEMP+"/scan/trivy.json";
+            const r=JSON.parse(fs.readFileSync(p,"utf8"));
+            const all=(r.Results||[]).flatMap(t=>t.Vulnerabilities||[]);
+            const bad=all.filter(v=>v.FixedVersion);
+            const residual=all.filter(v=>!v.FixedVersion);
+            console.log(`수정 가능 ${bad.length}건 / 잔여(패치 없음) ${residual.length}건`);
+            for(const v of bad) console.log(`  FIXABLE ${v.Severity} ${v.VulnerabilityID} ${v.PkgName} -> ${v.FixedVersion}`);
+            process.exit(bad.length ? 1 : 0);'
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        if: always()
+        with:
+          name: scan-${{ matrix.service }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/scan/
+          retention-days: 30
+
+      - name: ECR push
+        if: steps.gate.outputs.push == 'true'
+        run: docker push '${{ steps.build.outputs.ref }}'
+
+      # docker 가 말한 digest 와 ECR 이 말한 digest 를 대조한다.
+      - name: digest 교차확인
+        if: steps.gate.outputs.push == 'true'
+        run: |
+          set -euo pipefail
+          LOCAL="$(docker inspect --format '{{index .RepoDigests 0}}' '${{ steps.build.outputs.ref }}' | sed 's/.*@//')"
+          REMOTE="$(aws ecr describe-images \
+            --repository-name '${{ env.ECR_NAMESPACE }}/${{ matrix.service }}' \
+            --image-ids "imageTag=sha-${GITHUB_SHA::7}" \
+            --query 'imageDetails[0].imageDigest' --output text)"
+          [ "$LOCAL" = "$REMOTE" ] || { echo "::error::digest 불일치 docker=$LOCAL ecr=$REMOTE"; exit 1; }
+          echo "digest 일치: $REMOTE"
+
+  # 브랜치 룰셋의 required check 는 이것 하나만 등록한다.
+  #
+  # **needs 목록과 아래 for 목록이 어긋나면** 새 잡이 게이트에서 조용히 빠진다.
+  # 잡을 추가할 때 두 곳을 같이 고친다.
+  ci-gate:
+    name: ci-gate
+    if: always()
+    needs: [changes, secrets, api, web, services, e2e, dr, build-push]
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "::error::changes: ${{ needs.changes.result }}"; exit 1
+          fi
+          fail=0
+          for kv in \
+            "secrets=${{ needs.secrets.result }}" \
+            "api=${{ needs.api.result }}" \
+            "web=${{ needs.web.result }}" \
+            "services=${{ needs.services.result }}" \
+            "e2e=${{ needs.e2e.result }}" \
+            "dr=${{ needs.dr.result }}" \
+            "build-push=${{ needs.build-push.result }}"; do
+            name="${kv%%=*}"; res="${kv#*=}"
+            case "$res" in
+              success|skipped) echo "  $name: $res" ;;
+              *) echo "::error::$name: $res"; fail=1 ;;
+            esac
+          done
+          [ "$fail" = "0" ] || exit 1
+          echo "ci-gate PASS"
