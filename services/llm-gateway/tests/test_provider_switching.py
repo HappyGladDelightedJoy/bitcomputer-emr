@@ -105,7 +105,12 @@ def test_bedrock_converse_selected_by_env(
     assert p.name == "bedrock-converse"
     req = p.build_request(p.normalize_params(dict(CALLER_PAYLOAD))[0])
     assert req.auth_mode == "sigv4"
-    assert f"/model/{model}/converse" in req.url
+    # 콜론은 %3A 로 인코딩돼야 한다. raw 콜론으로 서명하면 SigV4 canonical
+    # path 가 어긋나 Bedrock 이 403 을 낸다(2026-09-03 실측).
+    from urllib.parse import quote
+    assert f"/model/{quote(model, safe='')}/converse" in req.url
+    if ":" in model:
+        assert "%3A" in req.url and f"/model/{model}/converse" not in req.url
 
 
 # ---------- 실행 사실이 설정이 아니라 요청에서 나온다 ----------

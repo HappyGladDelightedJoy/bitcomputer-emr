@@ -40,9 +40,23 @@ _SERVICE = "bedrock"
 
 
 def _endpoint(region: str, model_id: str) -> str:
+    # 모델 ID 를 경로 세그먼트로 인코딩한다.
+    #
+    # 교차 리전 프로파일 ID 에는 콜론이 있다(apac.amazon.nova-pro-v1:0). URL
+    # 경로에서 그 콜론은 %3A 로 인코딩돼야 하고, **SigV4 canonical path 도
+    # 인코딩된 형태로 서명해야 한다.** raw 콜론으로 서명하면 AWS 가 계산한
+    # 서명과 어긋나 403 이 난다:
+    #
+    #   The request signature we calculated does not match ...
+    #   The Canonical String ... should have been .../nova-pro-v1%3A0/converse
+    #
+    # quote(safe="") 가 콜론을 %3A 로 바꾼다. 점(.)은 unreserved 라 그대로다.
+    from urllib.parse import quote
+
+    encoded = quote(model_id, safe="")
     return (
         f"https://bedrock-runtime.{region}.amazonaws.com"
-        f"/model/{model_id}/converse"
+        f"/model/{encoded}/converse"
     )
 
 
