@@ -35,8 +35,12 @@ jobs:
       pull-requests: read
     outputs:
       services: ${{ steps.matrix.outputs.services }}
-      api: ${{ steps.filter.outputs.spring-boot }}
-      web: ${{ steps.filter.outputs.frontend }}
+      # **filter 가 아니라 matrix 에서 받는다.** filter 는 "그 경로가 바뀌었나"
+      # 만 답한다. 워크플로 자체가 바뀌면 전 서비스를 돌려야 하는데, filter 를
+      # 그대로 쓰면 services 만 전부가 되고 api·web 은 건너뛰어진다 - 규칙이
+      # 반만 적용되는 상태다(2026-09-03 PR #4 에서 실제로 그랬다).
+      api: ${{ steps.matrix.outputs.api }}
+      web: ${{ steps.matrix.outputs.web }}
       python: ${{ steps.matrix.outputs.python }}
       compose: ${{ steps.filter.outputs.compose }}
     steps:
@@ -82,8 +86,17 @@ jobs:
             PYTHON=$(echo "$SERVICES" | jq -c '[.[] | select(. as $s | ["prescription","llm-gateway","validation-agent","xraygraph","flask-radiology"] | index($s))
                      | if . == "xraygraph" then "xray-rag" elif . == "flask-radiology" then "radiology-legacy" else . end]')
           fi
+          # api·web 도 같은 목록에서 뽑는다. 판정 결과가 한 곳에서만 나온다.
+          #
+          # jq 대신 셸 패턴으로 본다. SERVICES 는 따옴표로 감싼 문자열만 든
+          # 평평한 JSON 배열이라 이 매칭이 정확하고, 로컬에서 그대로 시험할 수
+          # 있다 - jq 의 index() 반환 규약을 기억에 의존해 쓰지 않는다.
+          case "$SERVICES" in *'"spring-boot"'*) API=true ;; *) API=false ;; esac
+          case "$SERVICES" in *'"frontend"'*)    WEB=true ;; *) WEB=false ;; esac
           echo "services=$SERVICES" >> "$GITHUB_OUTPUT"
           echo "python=$PYTHON"     >> "$GITHUB_OUTPUT"
+          echo "api=$API"           >> "$GITHUB_OUTPUT"
+          echo "web=$WEB"           >> "$GITHUB_OUTPUT"
           echo "빌드 대상: $SERVICES"
           echo "파이썬 테스트: $PYTHON"
 
