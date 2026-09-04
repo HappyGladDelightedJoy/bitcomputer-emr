@@ -772,7 +772,7 @@ CI --WIF---> Artifact Registry (GCP)   DR 이 당긴다
 private cluster   ghcr.io 는 공용 인터넷이라 NAT 를 탄다. ECR 은 VPC 엔드포인트로 끝난다
 자격증명 수명      ECR 은 노드 IAM role. GHCR 은 장수명 PAT + imagePullSecret
 장애 도메인       GitHub 이 죽으면 새 노드·재시작·스케일업이 죽는다 (= 복구 동작 자체)
-스캔·수명주기      ECR 은 scan-on-push 와 lifecycle policy 를 준다
+스캔·수명주기      ECR 은 scan-on-push 와 lifecycle policy 를 쓸 수 있다 (아직 안 켬)
 ```
 
 `xraygraph` 가 torch 를 물고 있어 2.3GB 다. 노드 스케일업마다 그 크기가 NAT 를
@@ -784,6 +784,30 @@ private cluster   ghcr.io 는 공용 인터넷이라 NAT 를 탄다. ECR 은 VPC
 
 대가는 **인증 셋업 두 벌**(AWS OIDC + GCP WIF)과 스토리지 이중화다. AWS OIDC 는
 인프라 CI 때문에 어차피 만드므로 **순증은 GCP WIF 하나다.**
+
+> **스캔은 아직 켜져 있지 않다.** `00-bootstrap` 의 `50-ecr.tf` 에
+> `image_scanning_configuration` 이 없다. ECR 을 고른 근거 넷 중 하나였으므로
+> 켜기 전까지는 그 근거가 실현되지 않은 상태다.
+
+### 미러 이미지의 업스트림 패치 — 미정
+
+NAT 가 없으므로 ArgoCD·Karpenter·external-secrets 같은 플랫폼 이미지까지
+`emr/mirror/*` 로 미러링한다(그래서 ECR 이 7개가 아니라 19개다). **미러는 업스트림
+패치를 자동으로 따라오지 않는다.**
+
+```
+갱신 책임·주기   정해진 것 없다
+낡음 감지       수단 없다.  scan-on-push 도 아직 꺼져 있다
+버전 관리       mirror-images.sh 에 하드코딩. 같은 버전 문자열이
+                argocd/platform-*.yaml 과 bootstrap/argocd-values.yaml 에도 박혀 있다
+```
+
+**태그가 IMMUTABLE 이라 같은 태그로 덮어쓸 수 없다.** 새 버전을 미러 목록에 넣고
+차트 쪽 세 곳을 함께 올려야 하는 2단계 작업이다.
+
+`bitcomputer-gitops` 쪽에서 안(월 1회 점검 + 보안 공지 시 즉시, 지속 스캔 도입,
+버전을 스크립트 상단 변수로 모으고 CI 가 대조)을 올려 뒀고 **사용자 확정 전이다.**
+확정되면 여기에 적는다.
 
 **ECR 로 가면서 `imagePullSecret` 배포가 통째로 사라졌다.** GHCR 이었다면 토큰을
 Secrets Manager 에 두고 ESO 가 네임스페이스마다 `dockerconfigjson` 으로 뿌려야
