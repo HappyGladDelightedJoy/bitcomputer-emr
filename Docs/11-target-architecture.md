@@ -11,6 +11,27 @@ BitComputer EMR 을 AWS 에 올렸을 때의 전체 그림. 결정 근거는
 > [14-poc-findings.md](14-poc-findings.md) 에 모아 뒀다. 본문에는 해당 자리마다
 > 표시해 두었으니 그 링크를 따라간다.
 
+## 2026-09-03 이후 — 이 문서는 목표값의 최신본이 아니다
+
+**최신 목표값은 `bitcomputer-infra` 레포의
+`docs/2026-09-03-prod-layers-design.md` 다.** 그것이 `feat/prod-layers` 와
+`feat/helm-chart` 두 브랜치의 계약이고, 이름·변수·출력·values 키는 거기가
+기준이다.
+
+이 문서는 **결정에 이른 근거**를 담는 자리로 남긴다. 아래 다섯은 NAT 없는
+EKS PoC 이후 뒤집혔으니, 본문을 읽을 때 감안한다.
+
+| 본문 서술 | 지금 |
+|---|---|
+| Regional NAT 하나 | **NAT 가 없다.** 인터넷 라우트 0, 상류 LLM(Bedrock)도 VPC 엔드포인트로 간다 |
+| 관리형 노드그룹 `general` / `ai` | eksctl 은 `system` 하나. `general`·`ai` 는 **Karpenter NodePool** |
+| kustomize `overlays/{dev,prod}` | **Helm umbrella 차트** + `envs/prod/values.yaml`. `apps/`·`overlays/` 삭제 |
+| CI 가 `kustomize edit set image` | `envs/prod/values.yaml` 의 이미지 태그를 고친다 |
+| 테라폼 레이어 여섯 | `15-vpc-endpoints`(14종)·`45-karpenter` 가 더 있다 |
+
+**ECR 저장소도 7개가 아니라 19개다.** NAT 가 없으니 ArgoCD·Karpenter·
+external-secrets 같은 플랫폼 이미지까지 `emr/mirror/*` 로 미러링해야 한다.
+
 ---
 
 ## 1. 전체 구조
@@ -24,7 +45,6 @@ flowchart TB
 
   subgraph vpc["VPC — public 서브넷 없음"]
     IGW["IGW<br/>부착만. 라우팅에 쓰지 않는다"]
-    NAT["Regional NAT<br/>서브넷에 속하지 않는다"]
 
     subgraph priv["private subnet"]
       BAS["bastion<br/>SSM Session Manager"]
@@ -74,7 +94,7 @@ flowchart TB
   CT --> GW
   XR --> AR
   XR --> S3X
-  GW -->|NAT 경유| LLM
+  GW -->|VPC 엔드포인트| LLM
 
   eks -.로그.-> S3L
 ```
@@ -87,11 +107,10 @@ flowchart TB
 ```
 ALB       private   CloudFront VPC origin 이 직접 닿는다
 bastion   private   SSM Session Manager — 인바운드도 공인 IP 도 불필요
-NAT       서브넷 밖  Regional NAT 은 리전 단위 자원이다
 IGW       VPC 에 부착만  라우팅에 쓰이지 않는다
 ```
 
-**IGW 는 두 기능이 요구해서 붙인다** — Regional NAT 과 CloudFront VPC origin 이
+**IGW 는 CloudFront VPC origin 이 요구해서 붙인다** — 그 기능이
 각각 "이 VPC 가 인터넷과 통할 수 있다"는 표시로 IGW 를 요구한다. 라우팅 테이블에는
 넣지 않는다.
 
@@ -101,7 +120,7 @@ IGW       VPC 에 부착만  라우팅에 쓰이지 않는다
 도쿄·버지니아 등은 특정 AZ 가 제외돼 있는데 서울은 깨끗하다.
 
 ```
-IGW      VPC 에 부착돼 있어야 한다        Regional NAT 도 요구하므로 어차피 있다
+IGW      VPC 에 부착돼 있어야 한다        라우팅 테이블에는 넣지 않는다
 ALB SG   보안 그룹이 붙어 있어야 한다
 NACL     인바운드는 평가되지 않는다        아웃바운드가 ephemeral(1024-65535)을 허용해야 한다
 ```
@@ -122,8 +141,8 @@ SG 인바운드는 둘 중 하나로 연다.
 > gRPC 와 Lambda@Edge 오리진 트리거는 VPC origin 에서 지원되지 않는다. 둘 다
 > 우리와 무관하다.
 
-**클러스터 밖으로 나가는 트래픽은 둘뿐이다** — 상류 LLM 호출(NAT 경유)과 S3·ECR
-같은 AWS 서비스(VPC 엔드포인트 경유).
+**클러스터 밖으로 나가는 트래픽이 전부 VPC 엔드포인트를 지난다.** 상류 LLM 호출도
+Bedrock 이라 마찬가지다 — **인터넷으로 나가는 경로가 없다**(§2.0).
 
 ### 1.1 `/storage/*` 가 따로 있는 이유
 
@@ -184,18 +203,22 @@ VPC IP 를 할당**한다 — IP 를 먹는 것은 노드 수가 아니라 파�
 
 ArangoDB 가용성은 AZ 개수와 무관하다 — **EBS 는 몇 개를 두든 단일 AZ 에 묶인다.**
 
-**NAT 는 Regional NAT 하나다.** 2025-11 에 나온 리전 단위 자원으로, **하나가 모든
-AZ 를 덮고** 워크로드 분포에 따라 자동 확장한다. 서브넷에 속하지 않으므로
-"AZ 마다 하나씩 둘까"라는 질문 자체가 없어진다.
+**NAT 를 두지 않는다.** 예전에는 Regional NAT 하나를 두고 "상류 LLM 만 그리로
+나간다"고 적었는데, **PoC 에서 그 하나마저 없앨 수 있음이 확인됐다.**
 
 ```
-자동 모드   스케일 다운·재확장 때 egress IP 가 바뀐다
-고정 IP     외부가 우리 IP 를 허용목록에 넣어야 할 때만 필요
-확장 시간   최대 60분. 그동안 교차 AZ 트래픽이 생길 수 있다
+이미지 풀    ecr.api · ecr.dkr · s3(gateway)     VPC 엔드포인트
+상류 LLM     Bedrock Converse (SigV4)            VPC 엔드포인트
+로그·SSM     logs · ssm · ec2messages 등          VPC 엔드포인트
 ```
 
-지금 밖으로 나가는 곳은 **상류 LLM 과 GHCR 뿐이고 둘 다 허용목록이 없으므로 자동
-모드로 충분하다.**
+`bitcomputer-poc` 에서 **인터넷 라우트가 0 인 채로** 이미지 풀·IRSA·Bedrock
+Converse·ALB·새 노드 조인·X-ray 추론이 전부 통과했다.
+
+> **상류 LLM 을 Bedrock 으로 고정하는 것이 전제다.** 외부 API(OpenAI 등)를
+> 쓰려면 NAT 가 다시 필요해진다. 그때는 이 절이 되살아난다.
+
+**IGW 도 CloudFront VPC origin 요구 때문에 부착만 하고 라우팅에는 쓰지 않는다.**
 
 **`c6i.xlarge` 는 `a`·`b`·`c` 전부에서 쓸 수 있다**(계정에서 확인). 노드그룹의
 서브넷을 좁힐 필요가 없다.
@@ -207,8 +230,8 @@ AZ 를 덮고** 워크로드 분포에 따라 자동 확장한다. 서브넷에 
 > aws ec2 describe-instance-type-offerings --location-type availability-zone >   --filters Name=instance-type,Values=c6i.xlarge --region ap-northeast-2 >   --query 'InstanceTypeOfferings[].Location' --output text
 > ```
 
-> **환경 둘은 비용이 두 배다.** 클러스터·RDS·NAT 가 각각 하나씩 더 든다.
-> `dev` 는 NAT 하나 공유·RDS 단일 AZ·작은 노드로 줄이는 것을 권한다.
+> **환경 둘은 비용이 두 배다.** 클러스터·RDS 가 각각 하나씩 더 든다.
+> `dev` 는 RDS 단일 AZ·작은 노드로 줄이는 것을 권한다.
 
 ### 2.1 사이징
 
@@ -252,7 +275,7 @@ flowchart LR
   end
   subgraph L1["10-network"]
     N1["VPC · subnet<br/>(EKS 태그 포함)"]
-    N2["RT · IGW · NAT"]
+    N2["RT · IGW"]
     N3["VPC 엔드포인트 8종"]
   end
   subgraph L2["20-security"]
@@ -265,23 +288,37 @@ flowchart LR
     D3["AmazonMQ"]
     D4["S3 ×2 · EFS<br/>AWS Backup"]
   end
-  subgraph L4["40-edge"]
-    E1["CloudFront"]
-    E2["WAF (us-east-1)"]
-    E3["VPC origin"]
+  subgraph L4["40-platform"]
+    E1["bastion"]
+    E2["CloudFront"]
+    E3["WAF (us-east-1)"]
+    E4["VPC origin"]
+  end
+  subgraph L5["50-app"]
+    A1["지금은 자원 없음"]
   end
 
-  L0 --> L1 --> L2 --> L3
-  L3 -.ALB 생성 이후.-> L4
+  L0 --> L1 --> L2
+  L2 --> E1
+  E1 --> L3
+  L3 -.ALB 생성 이후.-> E2
 ```
+
+**`40-platform` 은 두 번에 나눠 적용된다.** bastion 은 `20-security` 다음에
+바로 필요하고, CloudFront 는 ALB 가 생긴 뒤에야 만들 수 있다. 같은 레이어인데
+적용 시점이 갈리는 유일한 곳이다.
 
 | 레이어 | 자원 | 비고 |
 |---|---|---|
-| `00-bootstrap` | state 버킷, GH Actions OIDC 역할 | 로컬 state 로 만들고 마이그레이션 |
-| `10-network` | VPC, subnet, RT, IGW, NAT, VPC 엔드포인트 | **서브넷 EKS 태그를 여기서 붙인다** |
+| `00-bootstrap` | state 버킷, GH Actions OIDC 역할, **ECR ×7** | 로컬 state 로 만들고 마이그레이션 |
+| `10-network` | VPC, subnet, RT, IGW, 서브넷 태그 | **서브넷 EKS 태그를 여기서 붙인다** |
 | `20-security` | SG, IAM | 클러스터 SG ID 대신 CIDR 을 소스로 |
 | `30-data` | **RDS**, ElastiCache, AmazonMQ, S3 ×2, EFS, **AWS Backup** | RDS 는 `deletion_protection` + `prevent_destroy` 로 잠근다 |
-| `40-edge` | CloudFront, WAF, VPC origin | **ALB 생성 이후에만 적용 가능** |
+| `40-platform` | bastion / CloudFront, WAF, VPC origin | **두 번에 나눠 적용한다** — bastion 은 일찍, CloudFront 는 ALB 생성 이후 |
+| `50-app` | 없음 | 앱 배포는 gitops 몫이다. **왜 비어 있는지** 를 남기려고 존재한다 |
+
+> 레이어 이름은 `bitcomputer-infra` 레포의 `modules/` 가 기준이다. 예전 문서가
+> `40-edge` 라고 쓴 자리가 여기다.
 
 ### 테라폼이 만들지 않는 것
 
@@ -384,13 +421,21 @@ ALB 가 살아 있는 채로 서브넷을 지우면 테라폼이 오래 매달�
 
 ### 노드 그룹
 
-| 그룹 | 타입 | 워크로드 |
-|---|---|---|
-| `general` | `t3.medium` | frontend, spring-boot, 경량 API 4개, ArangoDB |
-| `ai` | `c6i.xlarge` | xraygraph — **CPU 전부 + 1.4GB** |
+> **2026-09-03 이후 바뀌었다.** eksctl 관리형 노드그룹은 `system` 하나뿐이고,
+> `general`·`ai` 는 **Karpenter NodePool** 이 만든다. 아래 표는 워크로드 배치의
+> 근거로 읽는다 — 그룹 이름과 라벨은 그대로 쓰인다.
+
+| 그룹 | 타입 | 만드는 주체 | 워크로드 |
+|---|---|---|---|
+| `system` | `t3.medium` 1~2 | eksctl | Karpenter·CoreDNS·ArgoCD·LB 컨트롤러 |
+| `general` | `t3.small`~`large` | **Karpenter** | frontend, spring-boot, 경량 API 4개, ArangoDB |
+| `ai` | `c6i.xlarge` | **Karpenter** | xraygraph — **CPU 전부 + 1.4GB** |
 
 `xraygraph` 가 CPU 를 다 쓰는 동안 프론트가 같은 노드에 있으면 화면 응답이 같이
 느려진다. **taint/toleration 으로 가른다** — 사이징 근거는 §2.1.
+
+**Karpenter 가 `system` 을 못 만든다.** 자기가 그 위에 떠 있어야 하기 때문이다.
+그래서 관리형 노드그룹 하나가 남는다.
 
 ---
 
@@ -636,7 +681,7 @@ flowchart TB
 
 | | 앱 파이프라인 | 인프라 파이프라인 | 매니페스트 |
 |---|---|---|---|
-| 트리거 | `apps/**`, `services/**` push | `live/**`, `modules/**` PR·merge | PR |
+| 트리거 | `main` push | `environments/**`, `modules/**` PR·merge | PR |
 | 하는 일 | 테스트·빌드·push·태그 커밋 | plan → 승인 → apply | 검증만 |
 | 권한 | 레지스트리 write, 매니페스트 write | AWS OIDC | 없음 |
 | **못 하는 것** | **클러스터 접근 불가** | **레지스트리 접근 불가** | **apply 불가** |
@@ -678,7 +723,11 @@ latest        만들지 않는다
 커밋이다.
 
 **태그 갱신은 CI 커밋으로 한다.** Argo Image Updater 가 아니라 앱 CI 가 매니페스트
-레포에 `kustomize edit set image` 결과를 커밋한다.
+레포에 커밋한다.
+
+> **대상이 바뀌었다.** kustomize 를 걷어내고 Helm 으로 갔으므로 CI 가 고치는 것은
+> `kustomization.yaml` 이 아니라 **`envs/prod/values.yaml` 의 이미지 태그**다.
+> ArgoCD 는 multi-source 로 ECR 의 차트와 이 git values 를 함께 본다.
 
 ```
 장점   git 이력이 곧 배포 이력이다. 누가 언제 무엇을 올렸는지 남는다
@@ -705,39 +754,51 @@ flowchart LR
 **Job 이름에 sha 를 넣는다.** 그래야 데이터가 바뀔 때만 새 Job 객체가 생기고
 ArgoCD 가 한 번만 실행한다. `ttlSecondsAfterFinished` 로 오래된 Job 을 정리한다.
 
-### 레지스트리 — GHCR (private)
+### 레지스트리 — ECR + Artifact Registry
 
-**AWS 와 GCP 가 같은 이미지를 당겨간다.** ECR 을 쓰면 클라우드마다 레지스트리를
-두고 미러링해야 하는데, DR 형상이 살아 있는 한 그 비용이 계속 든다.
-
-대가를 적어 둔다.
+**각 클러스터가 자기 클라우드에서 당긴다.**
 
 ```
-NAT 필수          ghcr.io 는 VPC 엔드포인트가 없다. 노드가 NAT 를 탄다
-imagePullSecret   private 이므로 이미지를 당기는 네임스페이스마다 필요
-토큰 만료          PAT 를 쓰면 만료 관리가 따라온다
+CI --OIDC--> ECR (ap-northeast-2)      EKS 가 당긴다
+CI --WIF---> Artifact Registry (GCP)   DR 이 당긴다
 ```
 
-**뒤의 둘은 ESO 가 줄여 준다.** 토큰을 Secrets Manager 에 한 벌 두고 ESO 가
-각 네임스페이스에 `kubernetes.io/dockerconfigjson` 타입 Secret 으로 뿌리면,
-**회전할 자리가 한 곳**이 된다.
+> 예전에는 GHCR 하나였다 — "AWS 와 GCP 가 같은 이미지를 당기니 중립 레지스트리
+> 하나가 낫다". **pull 경로를 따져 보니 뒤집혔다.**
+
+**GHCR 을 pull 경로에서 뺀 이유 넷.**
 
 ```
-Secrets Manager  ghcr-token
-      │  ExternalSecret (네임스페이스마다)
-      ▼
- imagePullSecret
+private cluster   ghcr.io 는 공용 인터넷이라 NAT 를 탄다. ECR 은 VPC 엔드포인트로 끝난다
+자격증명 수명      ECR 은 노드 IAM role. GHCR 은 장수명 PAT + imagePullSecret
+장애 도메인       GitHub 이 죽으면 새 노드·재시작·스케일업이 죽는다 (= 복구 동작 자체)
+스캔·수명주기      ECR 은 scan-on-push 와 lifecycle policy 를 준다
 ```
 
-> 만료 없는 자격증명이 필요하면 PAT 대신 **GitHub App** 을 쓴다. 팀 프로젝트
-> 기간에는 fine-grained PAT 로 충분하다.
+`xraygraph` 가 torch 를 물고 있어 2.3GB 다. 노드 스케일업마다 그 크기가 NAT 를
+지난다 — **격리하려고 private cluster 를 골라 놓고 이미지는 밖에서 당기는** 모양이
+된다.
+
+**ECR 하나로도 안 된다.** AWS 장애로 DR 을 트리거했는데 이미지를 AWS 에서 당기는
+꼴이 되기 때문이다. 그래서 둘이다.
+
+대가는 **인증 셋업 두 벌**(AWS OIDC + GCP WIF)과 스토리지 이중화다. AWS OIDC 는
+인프라 CI 때문에 어차피 만드므로 **순증은 GCP WIF 하나다.**
+
+**ECR 로 가면서 `imagePullSecret` 배포가 통째로 사라졌다.** GHCR 이었다면 토큰을
+Secrets Manager 에 두고 ESO 가 네임스페이스마다 `dockerconfigjson` 으로 뿌려야
+했다.
+
+> GHCR 을 버리지는 않는다. 개발자가 손으로 당길 때 편하고 레포와 같은 권한
+> 모델이다. **다만 클러스터가 당기는 길에는 두지 않는다.**
 
 ### 5.1 CI 쪽 시크릿
 
 | 레포 | 필요한 것 | 방식 |
 |---|---|---|
-| 앱 | 레지스트리 push | `GITHUB_TOKEN` (GHCR) 또는 OIDC (ECR) |
-| 앱 | 매니페스트 write | fine-grained PAT, 그 레포 한정 |
+| 앱 | ECR push | **AWS OIDC — 시크릿 없음** |
+| 앱 | Artifact Registry push | **GCP Workload Identity Federation — 시크릿 없음** |
+| 앱 | 매니페스트 write | fine-grained PAT (`GITOPS_TOKEN`), 그 레포 한정 |
 | 인프라 | AWS | **OIDC — 시크릿 없음** |
 | 매니페스트 | 없음 | ArgoCD read-only deploy key |
 
@@ -790,9 +851,16 @@ CSI 드라이버도 `secretObjects` 로 K8s Secret 을 만들 수 있는데, **�
 > 복구하지 못한다. 그래서 `bootstrap/argocd-values.yaml` 을 레포에 남긴다 — 그
 > 파일로 helm install 을 다시 돌리면 살아난다.
 
-**프라이빗 클러스터라 둘이 더 필요하다.** ArgoCD 가 GitHub 에 닿아야 하므로 **NAT
-egress** 가 필요하고, UI 는 외부에 노출하지 않고 **bastion 경유 SSM 포트포워드**로
-본다.
+**프라이빗 클러스터라 셋이 더 필요하다.**
+
+```
+git 접근      ArgoCD 가 gitops 레포에 닿아야 한다.  NAT 가 없으므로 경로를 따로 정한다
+ECR 자격증명   토큰이 12시간이라 CronJob 이 6시간마다 repo secret 을 갱신한다
+UI           외부에 노출하지 않는다. bastion 경유 SSM 포트포워드
+```
+
+**ArgoCD 자체 이미지도 미러링 대상이다** — `emr/mirror/argocd`·`emr/mirror/redis`.
+NAT 가 없으니 ArgoCD 를 설치하는 것부터 ECR 에 이미지가 먼저 있어야 한다.
 
 ---
 
@@ -847,14 +915,14 @@ K8s 에서 ConfigMap 과 코드 기본값 사이에 같은 함정이 재발한�
 | CloudFront VPC origin 의 서울 지원 | **지원됨.** AZ 예외 없음 (§1.1) |
 | AmazonMQ 클러스터 최소 사양 | `mq.m7g.medium` × 3 |
 | AmazonMQ 엔진 버전 | **4.2** — `m7g` 에서만 지원. 3.13 은 t3/m5/m7g |
-| NAT 개수 | **질문이 사라졌다.** Regional NAT 은 리전 단위라 하나면 된다 |
+| NAT 개수 | **질문이 사라졌다.** PoC 에서 NAT 자체를 없앴다 |
 
 `mq.t3.micro` 는 이미 **신규 생성이 막혔고 지원 종료가 2026-10-01** 이다. 클러스터도
 지원하지 않으므로 선택지에 없다.
 
 `c6i.xlarge` 는 `a`·`b`·`c` 전부에서 쓸 수 있음을 계정에서 확인했다.
 
-**전부 정해진 것:** 리전·CIDR·AZ·환경(§2.0), 사이징·노드 개수(§2.1), NAT(§2.0),
+**전부 정해진 것:** 리전·CIDR·AZ·환경(§2.0), 사이징·노드 개수(§2.1), NAT 제거(§2.0),
 CloudFront VPC origin(§1.1), public 서브넷 제거(§1), RDS 소유권(§2),
 SQUID 가중치 전달(§4.4), 백업(§4.5), 레지스트리·태그 갱신(§5), 시크릿 주입
 기제(§5.2), ArgoCD 부트스트랩(§5.3).
