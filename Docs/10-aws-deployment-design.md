@@ -5,6 +5,15 @@
 
 아직 배포하지 않았다. 결정된 것과 열려 있는 것을 구분해 적는다.
 
+> **2026-09-03 이후 — 최신 목표값은 여기가 아니다.**
+> `bitcomputer-infra` 레포의 `docs/2026-09-03-prod-layers-design.md` 가
+> `feat/prod-layers`·`feat/helm-chart` 두 브랜치의 계약이다. 이 문서는 **결정에
+> 이른 근거**를 남기는 자리로 둔다.
+>
+> 뒤집힌 것 넷: **NAT 제거**(Bedrock 도 VPC 엔드포인트) · **Karpenter**(관리형은
+> `system` 하나) · **kustomize → Helm** · 레이어에 `15-vpc-endpoints`·
+> `45-karpenter` 추가.
+
 ---
 
 ## 1. 전체 구조
@@ -63,15 +72,14 @@ CloudFront VPC origin 을 쓰면 ALB 가 private subnet 에 있어도 CloudFront
 [11 §1.1](11-target-architecture.md) 을 본다.
 
 **그리고 이 결정이 public 서브넷 자체를 없앴다.** ALB 가 사설이고 bastion 은 SSM 을
-쓰며 Regional NAT 은 서브넷에 속하지 않으므로, **공인 IP 를 가진 자원이 하나도
-없다**(11 §1).
+쓰며 **NAT 도 두지 않으므로**, 공인 IP 를 가진 자원이 하나도 없다(11 §1).
 
 ---
 
 ## 2. 도구 경계
 
 ```
-테라폼    VPC, 서브넷(EKS 태그 포함), RT, IGW, Regional NAT, VPC 엔드포인트
+테라폼    VPC, 서브넷(EKS 태그 포함), RT, IGW, VPC 엔드포인트 14종
           SG, S3 ×2, RDS, ElastiCache, AmazonMQ, bastion
           CloudFront + WAF + VPC origin        ← ALB 생성 후 2차 적용
 
@@ -124,7 +132,12 @@ privateCluster:
 
 ```
 ec2  ecr.api  ecr.dkr  s3(gateway)  logs  sts  elasticloadbalancing  autoscaling
+ssm  ssmmessages  ec2messages  sqs  eks  elasticfilesystem  bedrock-runtime
 ```
+
+**여덟에서 14종으로 늘었다.** NAT 를 없앴으므로 밖으로 나가는 모든 길이 여기를
+지난다 — `sqs` 는 Karpenter 인터럽션, `eks` 는 bastion, `elasticfilesystem` 은
+EFS CSI, `bedrock-runtime` 은 상류 LLM 이다.
 
 빠뜨리면 노드는 조인되는데 **이미지 풀이나 로그 전송에서 걸린다.**
 
@@ -172,14 +185,24 @@ ALB 가 살아 있는 채로 서브넷을 지우려 하면 테라폼이 오래 �
 ### 4.1 레이어
 
 ```
-00-bootstrap   state 버킷, GH Actions OIDC 역할     ← 로컬 state 로 만들고 마이그레이션
-10-network     VPC, subnet(private·data 만), RT, IGW, Regional NAT, 엔드포인트
+00-bootstrap   state 버킷, GH Actions OIDC 역할, ECR ×7   ← 로컬 state 로 만들고 마이그레이션
+10-network     VPC, subnet(private·data 만), RT, IGW, 서브넷 태그
+15-vpc-endpoints  14종. NAT 가 없으므로 밖으로 나가는 모든 길이 여기다
 20-security    SG, WAF, IAM
 30-data        RDS, ElastiCache, AmazonMQ, S3 ×2, EFS
-40-edge        CloudFront + VPC origin              ← 3단계 이후에만 적용 가능
+40-platform    bastion  /  CloudFront + WAF 연결 + VPC origin
+45-karpenter   컨트롤러 IRSA · 노드 역할 + 인스턴스 프로파일 · 인터럽션 SQS
+50-app         지금은 자원 없음. 앱 배포는 gitops 몫이다
 
 키: s3://<bucket>/<env>/<layer>/terraform.tfstate
+환경: environments/<env>/ 아래에 backend·providers·locals·variables
 ```
+
+**레이어 이름은 `bitcomputer-infra` 레포의 `modules/` 가 기준이다.** 예전에
+`40-edge` 라고 쓰던 자리가 `40-platform` 이고, `50-app` 이 하나 더 있다.
+
+**`40-platform` 만 두 번에 나눠 적용된다.** bastion 은 `20-security` 다음에 바로
+필요하고 CloudFront 는 ALB 가 생긴 뒤에야 만들 수 있다.
 
 잠금은 DynamoDB 대신 **S3 네이티브 락**(`use_lockfile = true`)을 쓴다. 테이블
 하나가 줄어든다.
@@ -387,8 +410,9 @@ NEXT_PUBLIC_AI_FEATURES_ENABLED   서버 503 문구로 대체    AiFeatures.java
 **`xraygraph` 가 사이징 하한을 정한다.** CPU 가 적은 노드에 올리면 추론이 다시
 느려지고 웹 타임아웃 60초에 근접한다.
 
-**노드 그룹을 둘로 나누는 것을 고려한다** — 일반 워크로드용과 AI 워크로드용.
-taint/toleration 으로 가른다. `xraygraph` 가 CPU 를 다 쓰는 동안 프론트가 같은
+**노드 그룹을 둘로 나눈다** — 일반 워크로드용과 AI 워크로드용. taint/toleration
+으로 가른다. 다만 **만드는 주체가 Karpenter 로 바뀌었다**: eksctl 관리형은
+`system` 하나뿐이고 `general`·`ai` 는 NodePool 이다. `xraygraph` 가 CPU 를 다 쓰는 동안 프론트가 같은
 노드에 있으면 화면 응답이 같이 느려진다.
 
 ---
@@ -406,9 +430,14 @@ CD           ArgoCD
 있지만 조용히 깨지는 종류다.
 
 ```
-bitcomputer-emr      apps/ services/ packages/ deploy/terraform/
-bitcomputer-gitops   환경별 overlay, ArgoCD Application
+bitcomputer-emr      apps/ services/ packages/ infra/(로컬 compose) tests/ Docs/
+bitcomputer-gitops   bootstrap/ apps/<서비스>/base/ overlays/{dev,prod,gcp-dr}
+bitcomputer-infra    00-bootstrap/ environments/{dev,prod}/ modules/ eksctl/
 ```
+
+**레포는 셋이다.** 예전에 이 자리에 `deploy/terraform/` 이 앱 레포 안에 있는
+것으로 적혀 있었는데, 지금은 `bitcomputer-infra` 로 빠져나갔다. 앱 레포에 남은
+`infra/` 는 AWS 가 아니라 **로컬 compose** 다.
 
 ---
 
@@ -450,21 +479,42 @@ Spring 쪽은 원래 빌드 인자가 없어 내용이 같았는데 이름만 `b
 **404 가 아니라 503 인 이유**는 "이 배포에 그 기능이 없다" 와 "주소를 잘못 불렀다"
 를 구별하기 위해서다. 문구까지 실어 보내므로 화면에서도 갈린다.
 
-### 10.3 동기화
+### 10.3 동기화 — DMS + VPN (확정)
 
-**1단계 — VPN 없이**
+**GCP Database Migration Service 로 연속 CDC 를 건다.** 예전에 적혀 있던
+"1단계 mysqldump 배치 → 2단계 DMS" 에서 **배치 단계를 건너뛴다.**
 
 ```
-RDS --mysqldump--> S3 --Storage Transfer--> GCS --import--> Cloud SQL
+RDS (MySQL)  ── binlog CDC ──▶  Cloud SQL
+                    │
+     AWS Site-to-Site VPN  ↔  GCP HA VPN (BGP)
 ```
 
-RPO 가 시간 단위여도 되면 충분하고 사설망 연결이 필요 없다.
+**덤프 주기가 곧 손실 구간이기 때문이다.** 진료 이력은 다시 만들 수 없는 유일한
+데이터라 그 구간을 줄이는 것이 의미가 있다. CDC 는 RPO 를 초~분 단위로 내린다.
 
-**2단계 — RPO 를 분 단위로 줄여야 할 때**
+**RDS 쪽 선행 조건.**
 
-GCP Database Migration Service 로 RDS 를 외부 소스로 두고 연속 CDC 를 건다.
-`AWS Site-to-Site VPN ↔ GCP HA VPN`(BGP), RDS `binlog_format=ROW`, binlog 보존
-설정이 필요하다.
+```
+binlog_format      ROW          파라미터 그룹에서 설정
+binlog_row_image   FULL
+binlog 보존        mysql.rds_set_configuration('binlog retention hours', N)
+```
+
+기본 보존이 짧다. 늘려 두지 않으면 잠시 끊겼다 붙는 것조차 안 된다.
+
+**알아 둘 성질 셋.**
+
+```
+1. 목적지는 승격 전까지 읽기 전용이다        DR 대기로는 맞지만 active-active 는 불가능
+2. 승격은 되돌릴 수 없다                    복제 고리가 끊긴다. 되살리려면 전체 재시드
+3. VPN 이 binlog 보존보다 오래 끊기면 재시드   끊김 알람 주기가 보존 시간보다 훨씬 짧아야 한다
+```
+
+2번 때문에 승격은 "장애 같으니 일단" 이 아니라 **재해 선언 절차에 묶어야** 한다.
+
+DMS 는 **DDL 전파에 제약이 있다.** 스키마를 바꾸는 배포를 할 때 양쪽을 어떻게
+맞출지 따로 정해야 한다.
 
 **마스터 코드는 동기화 대상이 아니다.** `disease`·`diagnose` 는 엑셀에서
 재생성되는 파생 데이터다. GCP 쪽에서 같은 스크립트를 돌리면 된다. 동기화가
@@ -485,20 +535,26 @@ EKS              eksctl, 테라폼 밖
 MySQL            RDS
 RabbitMQ         AmazonMQ  (TLS 5671 전용 - 컨슈머 확인 필요, 14 §2)
 Redis            ElastiCache
-ArangoDB         인클러스터 + EBS 동적 프로비저닝
+ArangoDB         인클러스터 + EBS 동적 프로비저닝 (--experimental-vector-index, 14 §10)
 images-storage   1단계 EFS (코드 수정 0, 용량 100MB 대라 단가 차이 무의미), 2단계 S3
+레지스트리        ECR + Artifact Registry 이중 푸시. 각 클러스터가 자기 클라우드에서 당긴다
+태그·승격        sha-<커밋7> 불변, main push 가 곧 prod (개발 브랜치가 없다)
+노드 그룹         eksctl system 하나 + Karpenter NodePool general·ai
+NAT              두지 않는다. Bedrock 포함 전부 VPC 엔드포인트 (PoC 검증)
+매니페스트        Helm umbrella 차트 + envs/prod/values.yaml (kustomize 걷어냄)
 테라폼 제외       EKS, ALB/리스너/TG/ASG, Route53, VPN, 정적 콘텐츠 S3
 GCP DR           AI 전면 배제, Cloud SQL 하나
+DB 동기화        DMS + VPN 연속 CDC (배치 단계를 건너뛴다, §10.3)
 ```
 
 ### 열림
 
 ```
-1. ~~이미지 저장소~~               GHCR private 로 확정 (11 §5)
-2. ArgoCD 태그 갱신                 CI 커밋 vs Image Updater
+1. ~~이미지 저장소~~               **ECR + Artifact Registry 이중 푸시로 확정** (11 §5)
+2. ~~ArgoCD 태그 갱신~~            CI 커밋으로 확정. Image Updater 안 쓴다
 3. ~~프론트 헬스 엔드포인트~~        완료 — `/healthz` 추가, compose 헬스체크도 함께
-4. 노드 그룹 분리 여부               AI 워크로드 격리
-5. AmazonMQ 엔진 버전 / 단일 vs 클러스터
+4. ~~노드 그룹 분리 여부~~          `general` / `ai` 둘로 확정
+5. ~~AmazonMQ 엔진 버전~~          `mq.m7g.medium` ×3, RabbitMQ 4.2 클러스터
 6. 로그 수집 경로                   Fluent Bit → S3 직접 vs CloudWatch 경유
 7. ~~CloudFront VPC origin 리전 지원~~   `ap-northeast-2` 지원 확인됨 (11 §1.1)
 ```
