@@ -18,7 +18,7 @@ BitComputer EMR 을 AWS 에 올렸을 때의 전체 그림. 결정 근거는
 `feat/helm-chart` 두 브랜치의 계약이고, 이름·변수·출력·values 키는 거기가
 기준이다.
 
-이 문서는 **결정에 이른 근거**를 담는 자리로 남긴다. 아래 다섯은 NAT 없는
+이 문서는 **결정에 이른 근거**를 담는 자리로 남긴다. 아래 여섯은 NAT 없는
 EKS PoC 이후 뒤집혔으니, 본문을 읽을 때 감안한다.
 
 | 본문 서술 | 지금 |
@@ -27,10 +27,12 @@ EKS PoC 이후 뒤집혔으니, 본문을 읽을 때 감안한다.
 | 관리형 노드그룹 `general` / `ai` | eksctl 은 `system` 하나. `general`·`ai` 는 **Karpenter NodePool** |
 | kustomize `overlays/{dev,prod}` | **Helm umbrella 차트** + `envs/prod/values.yaml`. `apps/`·`overlays/` 삭제 |
 | CI 가 `kustomize edit set image` | `envs/prod/values.yaml` 의 이미지 태그를 고친다 |
-| 테라폼 레이어 여섯 | `15-vpc-endpoints`(14종)·`45-karpenter` 가 더 있다 |
+| 테라폼 레이어 여섯 | `15-vpc-endpoints`(14종)·`45-karpenter`·`47-argocd` 가 더 있다 |
+| ArgoCD 를 helm 으로 클러스터에 설치 | **관리형 Argo CD(EKS Capability).** 컨트롤 플레인에서 돌고 GitHub 은 CodeConnections, ECR 은 capability 역할로 닿는다. NAT 없이 git 을 볼 길이 이것뿐이었다(2026-09-04) |
 
-**ECR 저장소도 7개가 아니라 19개다.** NAT 가 없으니 ArgoCD·Karpenter·
-external-secrets 같은 플랫폼 이미지까지 `emr/mirror/*` 로 미러링해야 한다.
+**ECR 저장소도 7개가 아니라 16개다.** NAT 가 없으니 Karpenter·external-secrets
+같은 플랫폼 이미지까지 `emr/mirror/*` 로 미러링해야 한다. ArgoCD 자체는 관리형이라
+미러하지 않는다.
 
 ---
 
@@ -356,9 +358,9 @@ flowchart TB
     C5["애드온<br/>vpc-cni·coredns·kube-proxy"]
   end
 
-  subgraph bs["helm 1회 — 부트스트랩"]
-    B1["ArgoCD"]
-    B2["root-app<br/>app-of-apps"]
+  subgraph bs["부트스트랩 — 관리형 Argo CD"]
+    B1["eksctl capability<br/>ARGOCD"]
+    B2["kubectl apply<br/>cluster secret · AppProject · root-app"]
   end
 
   subgraph mf["매니페스트 — ArgoCD"]
@@ -751,8 +753,14 @@ flowchart LR
   J --> V["건수 검증<br/>다르면 실패"]
 ```
 
-**Job 이름에 sha 를 넣는다.** 그래야 데이터가 바뀔 때만 새 Job 객체가 생기고
-ArgoCD 가 한 번만 실행한다. `ttlSecondsAfterFinished` 로 오래된 Job 을 정리한다.
+**Job 이름에 이미지 태그(sha)를 넣는다.** 그래야 데이터가 바뀔 때만 새 Job 객체가
+생기고 ArgoCD 가 한 번만 실행한다.
+
+> **PostSync 훅은 쓰지 않는다(2026-09-04).** 관리형 Argo CD 는 sync 타임아웃이
+> 120초로 고정이고 훅 Job 은 그 안에 끝나야 한다. 적재는 몇 분이 걸리므로 훅이면
+> sync 가 실패로 찍힌다. 일반 Job + `sync-wave: "5"` 로 두면 Argo CD 는 객체를
+> 만들기만 하고 완료를 기다리지 않는다. `ttlSecondsAfterFinished` 도 두지 않는다 -
+> TTL 로 Job 이 사라지면 Argo CD 가 OutOfSync 로 보고 다시 만든다(재적재).
 
 ### 레지스트리 — ECR + Artifact Registry
 
@@ -785,29 +793,29 @@ private cluster   ghcr.io 는 공용 인터넷이라 NAT 를 탄다. ECR 은 VPC
 대가는 **인증 셋업 두 벌**(AWS OIDC + GCP WIF)과 스토리지 이중화다. AWS OIDC 는
 인프라 CI 때문에 어차피 만드므로 **순증은 GCP WIF 하나다.**
 
-> **스캔은 아직 켜져 있지 않다.** `00-bootstrap` 의 `50-ecr.tf` 에
-> `image_scanning_configuration` 이 없다. ECR 을 고른 근거 넷 중 하나였으므로
-> 켜기 전까지는 그 근거가 실현되지 않은 상태다.
+> **스캔은 레지스트리 단위 enhanced continuous scan 이다(2026-09-04).**
+> `00-bootstrap/60-ecr-scanning.tf` 가 Inspector 지속 스캔을 켠다. 저장소마다
+> `image_scanning_configuration` 을 두지 않는 이유는 그것이 push 시점 한 번뿐이라
+> 이미 올라간 미러 이미지의 새 CVE 를 못 잡기 때문이다.
 
-### 미러 이미지의 업스트림 패치 — 미정
+### 미러 이미지의 업스트림 패치 — 2026-09-04 확정
 
-NAT 가 없으므로 ArgoCD·Karpenter·external-secrets 같은 플랫폼 이미지까지
-`emr/mirror/*` 로 미러링한다(그래서 ECR 이 7개가 아니라 19개다). **미러는 업스트림
-패치를 자동으로 따라오지 않는다.**
+NAT 가 없으므로 Karpenter·external-secrets·LB 컨트롤러·metrics-server·ArangoDB
+이미지를 `emr/mirror/*` 로 미러링한다(그래서 ECR 이 7개가 아니라 16개다). **미러는
+업스트림 패치를 자동으로 따라오지 않는다.** 그래서 이렇게 정했다.
 
 ```
-갱신 책임·주기   정해진 것 없다
-낡음 감지       수단 없다.  scan-on-push 도 아직 꺼져 있다
-버전 관리       mirror-images.sh 에 하드코딩. 같은 버전 문자열이
-                argocd/platform-*.yaml 과 bootstrap/argocd-values.yaml 에도 박혀 있다
+갱신 책임       bitcomputer-gitops 레포 소유
+갱신 주기       월 1회 점검 + 보안 공지(CVE) 시 즉시
+낡음 감지       ECR enhanced continuous scan(Inspector). 새 CVE 가 나오면 콘솔·Inspector 에 뜬다
+버전 관리       scripts/mirror-images.sh 상단 변수 한 곳.
+                scripts/check-mirror-versions.sh 가 argocd/platform-*.yaml 의
+                targetRevision·image.tag 와 대조하고 chart.yml CI 에서 돈다
 ```
 
-**태그가 IMMUTABLE 이라 같은 태그로 덮어쓸 수 없다.** 새 버전을 미러 목록에 넣고
-차트 쪽 세 곳을 함께 올려야 하는 2단계 작업이다.
-
-`bitcomputer-gitops` 쪽에서 안(월 1회 점검 + 보안 공지 시 즉시, 지속 스캔 도입,
-버전을 스크립트 상단 변수로 모으고 CI 가 대조)을 올려 뒀고 **사용자 확정 전이다.**
-확정되면 여기에 적는다.
+**태그가 IMMUTABLE 이라 같은 태그로 덮어쓸 수 없다.** 갱신은 두 단계다 - 스크립트
+변수를 올려 미러를 밀고, `argocd/platform-*.yaml` 을 같은 버전으로 올린다. 어느
+한쪽만 올리면 CI 대조가 실패한다.
 
 **ECR 로 가면서 `imagePullSecret` 배포가 통째로 사라졌다.** GHCR 이었다면 토큰을
 Secrets Manager 에 두고 ESO 가 네임스페이스마다 `dockerconfigjson` 으로 뿌려야
@@ -824,7 +832,7 @@ Secrets Manager 에 두고 ESO 가 네임스페이스마다 `dockerconfigjson` �
 | 앱 | Artifact Registry push | **GCP Workload Identity Federation — 시크릿 없음** |
 | 앱 | 매니페스트 write | fine-grained PAT (`GITOPS_TOKEN`), 그 레포 한정 |
 | 인프라 | AWS | **OIDC — 시크릿 없음** |
-| 매니페스트 | 없음 | ArgoCD read-only deploy key |
+| 매니페스트 | 없음 | 관리형 Argo CD 가 CodeConnections 로 읽는다. 레포 시크릿 없음 |
 
 **장수명 클라우드 키가 한 곳도 없다.** 이것이 이 구성의 핵심이다.
 
@@ -853,38 +861,42 @@ CSI 드라이버도 `secretObjects` 로 K8s Secret 을 만들 수 있는데, **�
 > 환경변수는 안 바뀐다** — 환경변수는 컨테이너 기동 시점에 고정된다. 자동화하려면
 > `stakater/Reloader` 를 얹는다. 지금 규모에서는 수동 롤링 재시작으로 충분하다.
 
-### 5.3 ArgoCD 부트스트랩 — helm 1회 후 자기 관리
+### 5.3 ArgoCD 부트스트랩 — 관리형 Argo CD(EKS Capability)
 
-**ArgoCD 가 매니페스트를 배포하는데, ArgoCD 자신은 누가 설치하나.**
-
-```
-1. eksctl create cluster
-2. helm install argocd argo/argo-cd -n argocd -f bootstrap/argocd-values.yaml
-3. kubectl apply -f bootstrap/root-app.yaml        app-of-apps
-4. 이후 ArgoCD 가 자기 자신을 포함해 전부 관리
-```
-
-**테라폼에 helm/kubernetes 프로바이더를 넣지 않는 것이 요점이다.** 넣는 순간
-"존재하지 않는 클러스터를 참조하는 plan" 순환이 돌아온다 — eksctl 로 빼면서 없앤
-바로 그 문제다.
-
-4단계에서 root-app 이 **argo-cd 차트 자체를 관리하는 Application 을 포함**한다.
-그러면 2단계의 수동 설치가 이후 git 으로 대체된다.
-
-> **자기 관리에는 위험이 하나 있다.** 잘못된 sync 로 ArgoCD 가 죽으면 스스로
-> 복구하지 못한다. 그래서 `bootstrap/argocd-values.yaml` 을 레포에 남긴다 — 그
-> 파일로 helm install 을 다시 돌리면 살아난다.
-
-**프라이빗 클러스터라 셋이 더 필요하다.**
+**ArgoCD 가 매니페스트를 배포하는데, ArgoCD 자신은 누가 설치하나.** 처음 설계는
+helm 으로 한 번 설치하고 이후 자기 관리였다. **NAT 를 없애면서 이 답이 깨졌다** -
+클러스터 안의 ArgoCD 는 GitHub 에 닿을 길이 없다(VPC 엔드포인트는 AWS 서비스에만
+있다). 2026-09-04 에 **관리형 Argo CD(EKS Capability)** 로 바꿨다.
 
 ```
-git 접근      ArgoCD 가 gitops 레포에 닿아야 한다.  NAT 가 없으므로 경로를 따로 정한다
-ECR 자격증명   토큰이 12시간이라 CronJob 이 6시간마다 repo secret 을 갱신한다
-UI           외부에 노출하지 않는다. bastion 경유 SSM 포트포워드
+1. eksctl create cluster                          -f cluster-prod.yaml (privateCluster 모드)
+2. terraform apply (47-argocd)                    capability 역할 · CodeConnections
+3. eksctl create capability                       -f argocd-capability.yaml
+4. kubectl apply -f bootstrap/*                   cluster secret · AppProject · root-app (Bastion 에서)
+5. 이후 Argo CD 가 gitops 레포를 보고 전부 관리
 ```
 
-**ArgoCD 자체 이미지도 미러링 대상이다** — `emr/mirror/argocd`·`emr/mirror/redis`.
-NAT 가 없으니 ArgoCD 를 설치하는 것부터 ECR 에 이미지가 먼저 있어야 한다.
+**컨트롤 플레인이 Argo CD 를 돌린다.** 클러스터 안에 파드가 없으므로 ArgoCD·redis
+이미지를 미러할 필요가 없고, 죽어도 우리가 복구하지 않는다.
+
+**git 접근은 CodeConnections 다.** AWS Connector for GitHub 앱을 GitHub 조직에
+설치하고 콘솔에서 연결을 승인하면 Argo CD 는
+`https://codeconnections.<region>.amazonaws.com/git-http/.../bitcomputer-gitops.git`
+으로 레포를 읽는다. 토큰·deploy key 가 없다.
+
+**ECR 은 capability 역할이다.** 역할에 `AmazonEC2ContainerRegistryPullOnly` 를
+붙이면 OCI 차트를 repo secret 없이 당긴다. 12시간 토큰을 갱신하던 CronJob 이
+사라졌다.
+
+**제약 셋을 설계가 따른다.**
+
+```
+sync 타임아웃 120초 고정     적재 Job 을 PostSync 훅에서 일반 Job + sync-wave 로 바꿨다
+destination 은 클러스터 ARN   kubernetes.default.svc 대신 cluster secret(in-cluster) 을 먼저 만든다
+Application 은 argocd ns 만  AppProject 에 sourceNamespaces: [argocd] 가 필요하다
+```
+
+UI 는 Identity Center 로 들어간다. 계정에 Identity Center 인스턴스가 아직 없다(미결).
 
 ---
 
@@ -893,7 +905,7 @@ NAT 가 없으니 ArgoCD 를 설치하는 것부터 ECR 에 이미지가 먼저 
 ```mermaid
 flowchart LR
   P1["1 · 테라폼 1차<br/>네트워크 · SG · 데이터"] --> P2["2 · eksctl<br/>클러스터 · IRSA · 애드온"]
-  P2 --> P3["3 · helm 1회<br/>ArgoCD + root-app"]
+  P2 --> P3["3 · 관리형 Argo CD<br/>capability + bootstrap/*"]
   P3 --> P4["4 · ArgoCD<br/>ESO · LB컨트롤러 · Gateway → ALB"]
   P4 --> P5["5 · 테라폼 2차<br/>CloudFront + VPC origin"]
 ```
@@ -901,8 +913,8 @@ flowchart LR
 **5가 4에 의존한다.** CloudFront 오리진에 ALB 가 필요한데 그것은 Gateway 가 만든다.
 한 번에 `terraform apply` 하면 실패한다.
 
-3단계의 helm 설치는 **한 번뿐**이다. 그 뒤로는 ArgoCD 가 자기 자신을 포함해 전부
-git 에서 가져간다(§5.3).
+3단계는 capability 생성과 `bootstrap/*` 적용 한 번뿐이다. 그 뒤로는 Argo CD 가
+전부 git 에서 가져간다(§5.3).
 
 ---
 
