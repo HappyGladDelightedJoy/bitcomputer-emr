@@ -19,6 +19,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -95,6 +96,7 @@ public class AgentDocumentController {
     /**
      * AI 에이전트 진단서 기재 (병무용 / 일반)
      * POST /api/agent/document/generate
+     * 202 + jobId. 결과는 GET /api/certificate-jobs/{jobId} 로 폴링한다.
      */
     @Audited(action = "CERTIFICATE_GENERATE")
     @PostMapping("/generate")
@@ -114,7 +116,7 @@ public class AgentDocumentController {
                             request.getPurpose(),
                             username);
 
-            return ResponseEntity.ok(response);
+            return ResponseEntity.status(HttpStatus.ACCEPTED).body(response);
         } catch (jakarta.persistence.EntityNotFoundException e) {
             log.warn("진단서 생성 - 대상 없음: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
@@ -129,6 +131,7 @@ public class AgentDocumentController {
     /**
      * AI 에이전트 진단서 기재 (엑셀 행 기반 테스트용)
      * POST /api/agent/document/generate-test
+     * 202 + jobId. 결과는 GET /api/certificate-jobs/{jobId} 로 폴링한다.
      */
     @PostMapping("/generate-test")
     public ResponseEntity<?> generateCertificateTest(@RequestBody GenerateTestCertificateRequestDTO request) {
@@ -148,7 +151,7 @@ public class AgentDocumentController {
                     request.getPurpose(),
                     username
             );
-            return ResponseEntity.ok(response);
+            return ResponseEntity.status(HttpStatus.ACCEPTED).body(response);
         } catch (IllegalArgumentException e) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                     .body(Map.of("error", e.getMessage()));
@@ -170,7 +173,8 @@ public class AgentDocumentController {
             @RequestParam("agentUsed") boolean agentUsed,
             @RequestParam(value = "originalMedicalCertificate", required = false) String originalMedicalCertificate,
             @RequestParam(value = "savedMedicalCertificate", required = false) String savedMedicalCertificate,
-            @RequestParam(value = "feedbackType", required = false, defaultValue = "NONE") String feedbackType) {
+            @RequestParam(value = "feedbackType", required = false, defaultValue = "NONE") String feedbackType,
+            @RequestParam(value = "certificateJobId", required = false) String certificateJobId) {
         try {
             String username = currentUsername();
             if (username == null) {
@@ -181,17 +185,20 @@ public class AgentDocumentController {
 
             agentDocumentService.saveCertificate(
                     historyId, pdfFile, agentUsed,
-                    originalMedicalCertificate, savedMedicalCertificate, feedbackType, null);
+                    originalMedicalCertificate, savedMedicalCertificate, feedbackType, certificateJobId);
 
             // 저장 성공 후 새 토큰 발급 (기존 토큰의 권한을 그대로 유지)
             String accessToken = jwtTokenProvider.generateAccessToken(username, role);
             String refreshToken = jwtTokenProvider.generateRefreshToken(username);
 
-            return ResponseEntity.ok(Map.of(
-                    "grantType", "Bearer",
-                    "accessToken", accessToken,
-                    "refreshToken", refreshToken
-            ));
+            // Map.of 는 값이 null 이면 NPE 를 던진다 - 토큰 발급기가 목(mock) 인
+            // 단위 테스트처럼 토큰이 null 로 돌아오는 경우도 저장 자체는
+            // 성공했으므로 200 을 유지해야 한다.
+            Map<String, String> body = new LinkedHashMap<>();
+            body.put("grantType", "Bearer");
+            body.put("accessToken", accessToken);
+            body.put("refreshToken", refreshToken);
+            return ResponseEntity.ok(body);
         } catch (Exception e) {
             log.error("진단서 저장 오류", e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
