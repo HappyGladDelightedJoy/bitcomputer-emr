@@ -1,5 +1,6 @@
 import type { InternalAxiosRequestConfig } from "axios";
 import { get, http, post } from "./http/client";
+import { HttpError } from "./http/types";
 import { fetchDiagnosesPage } from "./diagnoses";
 import type { Verification } from "@/utils/verificationNotice";
 
@@ -84,29 +85,63 @@ export interface CertificateJobResponse {
 export const CERTIFICATE_POLL_INTERVAL_MS = 2000;
 export const CERTIFICATE_POLL_MAX_ATTEMPTS = 90;
 export const CERTIFICATE_POLL_REQUEST_TIMEOUT_MS = 10000;
+// 폴링 GET 은 네트워크 일시 오류(타임아웃, 순간적인 5xx 등)에 관용적이어야 한다 -
+// 매 요청마다 실패했다고 바로 포기하면 서버가 잠깐 느려지기만 해도 생성이 실패로 뜬다.
+// 다만 401/404 처럼 재시도해도 나아지지 않는 오류는 즉시 포기한다.
+export const CERTIFICATE_POLL_MAX_CONSECUTIVE_FAILURES = 3;
 const CERTIFICATE_START_TIMEOUT_MS = 15000;
 
-export async function getCertificateJob(jobId: string): Promise<CertificateJobResponse> {
+export async function getCertificateJob(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<CertificateJobResponse> {
   return get<CertificateJobResponse>(`/api/certificate-jobs/${jobId}`, {
     timeout: CERTIFICATE_POLL_REQUEST_TIMEOUT_MS,
+    signal,
   });
 }
 
-const defaultSleep = (ms: number) =>
-  new Promise<void>((resolve) => {
-    window.setTimeout(resolve, ms);
+const defaultSleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("진단서 생성이 취소되었습니다."));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
+      window.clearTimeout(timer);
+      reject(new Error("진단서 생성이 취소되었습니다."));
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 
 export async function pollCertificateJob(
   jobId: string,
-  options?: { signal?: AbortSignal; sleep?: (ms: number) => Promise<void> }
+  options?: { signal?: AbortSignal; sleep?: (ms: number, signal?: AbortSignal) => Promise<void> }
 ): Promise<CertificateJobResponse> {
   const sleep = options?.sleep ?? defaultSleep;
+  const signal = options?.signal;
+  let consecutiveFailures = 0;
   for (let attempt = 0; attempt < CERTIFICATE_POLL_MAX_ATTEMPTS; attempt += 1) {
-    if (options?.signal?.aborted) throw new Error("진단서 생성이 취소되었습니다.");
-    const job = await getCertificateJob(jobId);
-    if (job.status === "DONE" || job.status === "FAILED") return job;
-    await sleep(CERTIFICATE_POLL_INTERVAL_MS);
+    if (signal?.aborted) throw new Error("진단서 생성이 취소되었습니다.");
+    let job: CertificateJobResponse | null = null;
+    try {
+      job = await getCertificateJob(jobId, signal);
+      consecutiveFailures = 0;
+    } catch (error) {
+      if (error instanceof HttpError && (error.status === 401 || error.status === 404)) {
+        throw error;
+      }
+      consecutiveFailures += 1;
+      if (consecutiveFailures >= CERTIFICATE_POLL_MAX_CONSECUTIVE_FAILURES) {
+        throw error;
+      }
+    }
+    if (job && (job.status === "DONE" || job.status === "FAILED")) return job;
+    await sleep(CERTIFICATE_POLL_INTERVAL_MS, signal);
   }
   throw new Error("진단서 생성 대기 시간이 초과되었습니다.");
 }
@@ -118,6 +153,7 @@ async function startAndAwaitCertificate<B>(
 ): Promise<DocumentGenerateResponse> {
   const started = await post<CertificateJobStartResponse, B>(path, body, {
     timeout: CERTIFICATE_START_TIMEOUT_MS,
+    signal: options?.signal,
   });
   const job = await pollCertificateJob(started.jobId, { signal: options?.signal });
   if (job.status === "FAILED") {

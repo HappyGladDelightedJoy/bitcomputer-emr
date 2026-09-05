@@ -7,10 +7,13 @@ vi.mock("../http/client", () => ({
 }));
 
 import { get, post } from "../http/client";
+import { HttpError } from "../http/types";
 import {
   CERTIFICATE_POLL_INTERVAL_MS,
   CERTIFICATE_POLL_MAX_ATTEMPTS,
+  CERTIFICATE_POLL_MAX_CONSECUTIVE_FAILURES,
   generateDocumentCertificateByHistory,
+  getCertificateJob,
   pollCertificateJob,
 } from "../agent";
 
@@ -61,6 +64,49 @@ describe("pollCertificateJob", () => {
 
   it("폴링 총 상한은 Java 동기 시절 타임아웃(180초) 이상이다", () => {
     expect(CERTIFICATE_POLL_INTERVAL_MS * CERTIFICATE_POLL_MAX_ATTEMPTS).toBeGreaterThanOrEqual(180_000);
+  });
+
+  it("일시 오류 후 DONE 이 오면 성공한다", async () => {
+    mockedGet
+      .mockRejectedValueOnce(new Error("network hiccup"))
+      .mockResolvedValueOnce({
+        jobId: "j", historyId: 1, status: "DONE",
+        result: { medicalCertificate: "소견", llmStatus: "real", verification: null },
+      });
+
+    const job = await pollCertificateJob("j", { sleep: noSleep });
+
+    expect(job.status).toBe("DONE");
+    expect(mockedGet).toHaveBeenCalledTimes(2);
+  });
+
+  it("일반 오류가 연속 3회면 던진다", async () => {
+    mockedGet.mockRejectedValue(new Error("network hiccup"));
+
+    await expect(pollCertificateJob("j", { sleep: noSleep })).rejects.toThrow("network hiccup");
+    expect(mockedGet).toHaveBeenCalledTimes(CERTIFICATE_POLL_MAX_CONSECUTIVE_FAILURES);
+  });
+
+  it("404 HttpError 는 첫 호출에서 바로 던진다", async () => {
+    mockedGet.mockRejectedValue(new HttpError("not found", 404));
+
+    await expect(pollCertificateJob("j", { sleep: noSleep })).rejects.toThrow("not found");
+    expect(mockedGet).toHaveBeenCalledTimes(1);
+  });
+
+  it("signal 이 있으면 getCertificateJob 호출에 그대로 전달된다", async () => {
+    mockedGet.mockResolvedValueOnce({
+      jobId: "j", historyId: 1, status: "DONE",
+      result: { medicalCertificate: "소견", llmStatus: "real", verification: null },
+    });
+    const controller = new AbortController();
+
+    await getCertificateJob("j", controller.signal);
+
+    expect(mockedGet).toHaveBeenCalledWith(
+      "/api/certificate-jobs/j",
+      expect.objectContaining({ signal: controller.signal })
+    );
   });
 });
 
