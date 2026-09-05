@@ -80,6 +80,19 @@ class CertificateJobResultConsumerTest {
     }
 
     @Test
+    void doneWithUnserializableVerificationStillCompletes() {
+        // new Object() has no bean properties, and FAIL_ON_EMPTY_BEANS is on by default,
+        // so Jackson throws InvalidDefinitionException (a JsonProcessingException) for it.
+        Map<String, Object> m = msg("DONE");
+        m.put("result", Map.of("medicalCertificate", "소견", "llmStatus", "real",
+                "verification", new Object()));
+        consumer.consume(m);
+        assertThat(job.getStatus()).isEqualTo(CertificateJobStatus.DONE);
+        assertThat(job.getMedicalCertificate()).isEqualTo("소견");
+        assertThat(job.getVerificationJson()).isNull();
+    }
+
+    @Test
     void doneWithoutResultIsFailed() {
         consumer.consume(msg("DONE"));
         assertThat(job.getStatus()).isEqualTo(CertificateJobStatus.FAILED);

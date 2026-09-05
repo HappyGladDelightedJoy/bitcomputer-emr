@@ -113,7 +113,8 @@ public class CertificateJobResultConsumer {
         try {
             return objectMapper.writeValueAsString(value);
         } catch (JsonProcessingException e) {
-            throw new IllegalStateException("certificate verification 직렬화 실패", e);
+            log.warn("certificate verification 직렬화 실패, verification 없이 저장", e);
+            return null;
         }
     }
 }
