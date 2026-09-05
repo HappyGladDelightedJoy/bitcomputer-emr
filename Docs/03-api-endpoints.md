@@ -124,8 +124,9 @@ flowchart TD
 | `GET` | `/api/agent/document/{historyId}` | 진단서 폼용 환자/진료 상세 조회 | MySQL |
 | `GET` | `/api/agent/document/{historyId}/past-prescriptions` | 과거 처방 조회 | MySQL |
 | `GET` | `/api/agent/document/search` | 진단서 목록/이력 검색 | MySQL, `medical_certificate` |
-| `POST` | `/api/agent/document/generate` | 실제 진료 이력 기반 소견 생성 | Certificate API -> LLM Gateway |
-| `POST` | `/api/agent/document/generate-test` | 테스트 입력 기반 소견 생성 | Certificate API -> LLM Gateway |
+| `POST` | `/api/agent/document/generate` | 실제 진료 이력 기반 소견 생성 job 시작 (**202**) | `certificate_job` 생성 후 RabbitMQ request queue 발행 |
+| `POST` | `/api/agent/document/generate-test` | 테스트 입력 기반 소견 생성 job 시작 (**202**) | 위와 같음, history_id 없음 |
+| `GET` | `/api/certificate-jobs/{jobId}` | 진단서 job 상태 조회 (본인 job 만) | `certificate_job` 조회. DONE 이면 `result{medicalCertificate, llmStatus, verification}` |
 | `POST` | `/api/agent/document/save` | 진단서 PDF와 소견 저장 | `medical_certificate`, certificate storage |
 | `POST` | `/api/agent/document/evaluate` | 진단서 문장 평가 (**현재 동작하지 않는다** — 아래 주석) | `CertificateEvaluationServiceImpl` -> Gemini 직접 호출 |
 
@@ -146,6 +147,14 @@ flowchart TD
 - `originalMedicalCertificate`
 - `savedMedicalCertificate`
 - `feedbackType`
+- `certificateJobId` (선택. DONE 인 job 이면 그 llmStatus 를 저장)
+
+비동기 메시지:
+
+| Queue | 방향 | 역할 |
+|---|---|---|
+| `certificate.document.request` | Spring -> certificate-api | `{jobId, historyId, request}` |
+| `certificate.document.result` | certificate-api -> Spring | `RUNNING`, `DONE{result}`, `FAILED{error}` |
 
 ## 8. Python AI 서비스 엔드포인트
 
@@ -174,6 +183,8 @@ flowchart TD
 |---|---|---|
 | `GET` | `/health` | 헬스 체크 |
 | `POST` | `/api/ai/document/generate` | 진단서 의사소견 생성 |
+
+RabbitMQ 워커는 `CERTIFICATE_RABBITMQ_ENABLED=true` 인 컨테이너에서 시작 시 백그라운드로 돈다.
 
 ### 8.4 Prescription API
 

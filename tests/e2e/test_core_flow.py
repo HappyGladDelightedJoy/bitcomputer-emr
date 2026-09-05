@@ -110,6 +110,31 @@ def test_doctor_reaches_ai_recommendation(doctor: httpx.Client, history_id: int)
     assert body["jobId"]
 
 
+def test_certificate_generation_is_a_job(doctor: httpx.Client, history_id: int):
+    """진단서 생성은 202 + jobId 이고, 폴링으로 DONE 에 닿는다(stub provider)."""
+    import time
+
+    response = doctor.post(
+        "/api/agent/document/generate",
+        headers=csrf_headers(doctor),
+        json={"historyId": history_id, "certificateType": "GENERAL", "diagnosisKind": "FINAL", "purpose": ""},
+    )
+    assert response.status_code == 202, f"202 가 아니다({response.status_code}): {response.text}"
+    job_id = response.json()["jobId"]
+    assert job_id
+
+    for _ in range(60):
+        job = doctor.get(f"/api/certificate-jobs/{job_id}")
+        assert job.status_code == 200, job.text
+        body = job.json()
+        if body["status"] in ("DONE", "FAILED"):
+            break
+        time.sleep(2)
+    assert body["status"] == "DONE", body
+    assert body["result"]["medicalCertificate"]
+    assert body["result"]["llmStatus"] == "stub"
+
+
 def test_engine_status_is_exposed_and_matches_the_running_provider():
     """처방 서비스가 어떤 엔진으로 돌고 있는지 응답에서 확인할 수 있어야 한다.
 
