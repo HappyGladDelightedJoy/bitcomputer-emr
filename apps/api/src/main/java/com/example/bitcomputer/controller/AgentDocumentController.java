@@ -5,8 +5,8 @@ import com.example.bitcomputer.entity.Role;
 import com.example.bitcomputer.jwt.JwtTokenProvider;
 import com.example.bitcomputer.model.CertificateFormDTO;
 import com.example.bitcomputer.model.CertificateHistoryDTO;
+import com.example.bitcomputer.model.CertificateJobStartResponseDTO;
 import com.example.bitcomputer.model.GenerateCertificateRequestDTO;
-import com.example.bitcomputer.model.GenerateCertificateResponseDTO;
 import com.example.bitcomputer.model.GenerateTestCertificateRequestDTO;
 import com.example.bitcomputer.model.PastPrescriptionDTO;
 import com.example.bitcomputer.service.AgentDocumentService;
@@ -106,7 +106,7 @@ public class AgentDocumentController {
                         .body(Map.of("error", "인증 정보가 없습니다."));
             }
 
-            GenerateCertificateResponseDTO response =
+            CertificateJobStartResponseDTO response =
                     agentDocumentService.generateCertificate(
                             request.getHistoryId(),
                             request.getCertificateType(),
@@ -139,7 +139,7 @@ public class AgentDocumentController {
                         .body(Map.of("error", "인증 정보가 없습니다."));
             }
 
-            GenerateCertificateResponseDTO response = agentDocumentService.generateTestCertificate(
+            CertificateJobStartResponseDTO response = agentDocumentService.generateTestCertificate(
                     request.getDiseaseCode(),
                     request.getPrescriptionCode(),
                     request.getPrescriptionName(),
@@ -181,7 +181,7 @@ public class AgentDocumentController {
 
             agentDocumentService.saveCertificate(
                     historyId, pdfFile, agentUsed,
-                    originalMedicalCertificate, savedMedicalCertificate, feedbackType);
+                    originalMedicalCertificate, savedMedicalCertificate, feedbackType, null);
 
             // 저장 성공 후 새 토큰 발급 (기존 토큰의 권한을 그대로 유지)
             String accessToken = jwtTokenProvider.generateAccessToken(username, role);

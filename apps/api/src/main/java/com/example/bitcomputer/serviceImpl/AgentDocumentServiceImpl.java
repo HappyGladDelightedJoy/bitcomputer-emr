@@ -3,12 +3,10 @@ package com.example.bitcomputer.serviceImpl;
 import com.example.bitcomputer.config.AiFeatures;
 import com.example.bitcomputer.Repository.*;
 import com.example.bitcomputer.entity.*;
-import com.example.bitcomputer.jwt.JwtTokenProvider;
 import com.example.bitcomputer.model.CertificateAgentRequest;
-import com.example.bitcomputer.model.CertificateAgentResponse;
 import com.example.bitcomputer.model.CertificateFormDTO;
 import com.example.bitcomputer.model.CertificateHistoryDTO;
-import com.example.bitcomputer.model.GenerateCertificateResponseDTO;
+import com.example.bitcomputer.model.CertificateJobStartResponseDTO;
 import com.example.bitcomputer.model.PastPrescriptionDTO;
 import com.example.bitcomputer.service.AgentDocumentService;
 import jakarta.persistence.EntityNotFoundException;
@@ -27,7 +25,6 @@ import java.time.LocalTime;
 import java.time.Period;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -41,23 +38,8 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
     private final HistoryDiseaseRepository historyDiseaseRepository;
     private final HistoryDiagnoseRepository historyDiagnoseRepository;
     private final MedicalCertificateRepository medicalCertificateRepository;
-    private final JwtTokenProvider jwtTokenProvider;
-    private final CertificateAgentClient certificateAgentClient;
+    private final CertificateJobService certificateJobService;
     private final AiFeatures aiFeatures;
-
-    /**
-     * historyId → 그 historyId 로 가장 최근에 실행된 generateCertificate/
-     * generateTestCertificate 가 실제로 채택한 llmStatus.
-     *
-     * <p>saveCertificate 가 저장할 llmStatus 의 출처는 이 캐시이지, 저장 요청의
-     * 파라미터가 아니다 — 저장 요청은 브라우저가 보내는 값이라 위조될 수 있고,
-     * "이 소견이 모델에서 나왔는가"를 브라우저 자기 신고로 결정하면 이 필드가
-     * 존재할 이유가 사라진다(§4.1 과 같은 원칙: 요청이 아니라 실행 결과에서 판정).
-     * 텍스트를 실제로 채택하지 않은 라운드(agentTextUsed=false)는 항목을 지워
-     * 이전 라운드의 값이 새 라운드로 새지 않게 한다. saveCertificate 는 소비 후
-     * 항목을 제거해 같은 값이 여러 저장에 재사용되지 않게 한다.
-     */
-    private final Map<Integer, String> lastAgentLlmStatusByHistoryId = new ConcurrentHashMap<>();
 
     @Value("${medical.certificate.storage-path:certificates}")
     private String certificateStoragePath;
@@ -70,8 +52,7 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
             HistoryDiseaseRepository historyDiseaseRepository,
             HistoryDiagnoseRepository historyDiagnoseRepository,
             MedicalCertificateRepository medicalCertificateRepository,
-            JwtTokenProvider jwtTokenProvider,
-            CertificateAgentClient certificateAgentClient,
+            CertificateJobService certificateJobService,
             AiFeatures aiFeatures) {
         this.historyRepository = historyRepository;
         this.patientRepository = patientRepository;
@@ -80,8 +61,7 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
         this.historyDiseaseRepository = historyDiseaseRepository;
         this.historyDiagnoseRepository = historyDiagnoseRepository;
         this.medicalCertificateRepository = medicalCertificateRepository;
-        this.jwtTokenProvider = jwtTokenProvider;
-        this.certificateAgentClient = certificateAgentClient;
+        this.certificateJobService = certificateJobService;
         this.aiFeatures = aiFeatures;
     }
 
@@ -284,7 +264,7 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
     }
 
     @Override
-    public GenerateCertificateResponseDTO generateCertificate(
+    public CertificateJobStartResponseDTO generateCertificate(
             Integer historyId,
             String certificateType,
             String diagnosisKind,
@@ -328,29 +308,11 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
                         .build()).collect(Collectors.toList()))
                 .build();
 
-        // Python 진단서 에이전트 호출 → 실패 시 기본 템플릿으로 폴백
-        Optional<CertificateAgentResponse> agentResponse = certificateAgentClient.generate(agentRequest);
-        String agentText = agentResponse
-                .map(CertificateAgentResponse::getMedicalCertificate)
-                .filter(s -> s != null && !s.isBlank())
-                .orElse(null);
-        boolean agentTextUsed = agentText != null;
-        String medicalCertificate = agentTextUsed
-                ? agentText
-                : buildDefaultCertificateTemplate(agentRequest);
-        String llmStatus = resolveCertificateLlmStatus(
-                agentResponse.map(CertificateAgentResponse::getLlmStatus).orElse(null),
-                agentTextUsed);
-        Map<String, Object> verification = agentTextUsed
-                ? agentResponse.map(CertificateAgentResponse::getVerification).orElse(null)
-                : null;
-        rememberLlmStatusForSave(historyId, agentTextUsed, llmStatus);
-
-        return buildGenerateResponse(username, medicalCertificate, llmStatus, verification);
+        return certificateJobService.start(agentRequest, username);
     }
 
     @Override
-    public GenerateCertificateResponseDTO generateTestCertificate(
+    public CertificateJobStartResponseDTO generateTestCertificate(
             String diseaseCode,
             String prescriptionCode,
             String prescriptionName,
@@ -393,38 +355,7 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
                         .build()))
                 .build();
 
-        Optional<CertificateAgentResponse> agentResponse = certificateAgentClient.generate(agentRequest);
-        String agentText = agentResponse
-                .map(CertificateAgentResponse::getMedicalCertificate)
-                .filter(s -> s != null && !s.isBlank())
-                .orElse(null);
-        boolean agentTextUsed = agentText != null;
-        String medicalCertificate = agentTextUsed
-                ? agentText
-                : buildDefaultCertificateTemplate(agentRequest);
-        String llmStatus = resolveCertificateLlmStatus(
-                agentResponse.map(CertificateAgentResponse::getLlmStatus).orElse(null),
-                agentTextUsed);
-        Map<String, Object> verification = agentTextUsed
-                ? agentResponse.map(CertificateAgentResponse::getVerification).orElse(null)
-                : null;
-        rememberLlmStatusForSave(agentRequest.getHistoryId(), agentTextUsed, llmStatus);
-
-        return buildGenerateResponse(username, medicalCertificate, llmStatus, verification);
-    }
-
-    /**
-     * generateCertificate/generateTestCertificate 가 채택한 llmStatus 를 이후의
-     * saveCertificate 호출이 소비할 수 있도록 historyId 로 남긴다. 실제로 에이전트
-     * 문장을 채택하지 않은 라운드는 이전 값이 새 저장으로 새지 않도록 항목을 지운다.
-     */
-    private void rememberLlmStatusForSave(Integer historyId, boolean agentTextUsed, String llmStatus) {
-        if (historyId == null) return;
-        if (agentTextUsed) {
-            lastAgentLlmStatusByHistoryId.put(historyId, llmStatus);
-        } else {
-            lastAgentLlmStatusByHistoryId.remove(historyId);
-        }
+        return certificateJobService.start(agentRequest, username);
     }
 
     @Override
@@ -434,7 +365,8 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
             boolean agentUsed,
             String originalMedicalCertificate,
             String savedMedicalCertificate,
-            String feedbackType) {
+            String feedbackType,
+            String certificateJobId) {
 
         String pdfFilePath = null;
 
@@ -442,12 +374,12 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
             pdfFilePath = savePdfFile(historyId, pdfFile);
         }
 
-        // llmStatus 는 저장 요청 파라미터가 아니라 같은 historyId 로 직전에 실행된
-        // generate 호출이 백엔드에 남긴 값에서 가져온다(agentUsed 는 브라우저가 보내는
-        // 값이라 위조될 수 있다). agentUsed=false 이거나 캐시에 대응하는 값이 없으면
-        // (예: 서버 재기동, generate 를 거치지 않은 저장 시도) null 이다 — "검증 안 됨"
-        // 을 "real" 로 기본값 처리하지 않는다.
-        String llmStatus = agentUsed ? lastAgentLlmStatusByHistoryId.remove(historyId) : null;
+        // llmStatus 는 저장 요청 파라미터가 아니라 job 행에서 가져온다(agentUsed 는
+        // 브라우저가 보내는 값이라 위조될 수 있다). agentUsed 인데 대응하는 DONE job 이
+        // 없으면 "검증 안 됨" 이므로 fallback - real 로 기본값 처리하지 않는다.
+        String llmStatus = agentUsed
+                ? certificateJobService.findLlmStatus(certificateJobId).orElse("fallback")
+                : null;
 
         MedicalCertificateRecord record = new MedicalCertificateRecord();
         record.setHistoryId(historyId);
@@ -463,7 +395,7 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
         log.info("진단서 저장 완료 - historyId: {}, feedbackType: {}", historyId, feedbackType);
     }
 
-    private String buildDefaultCertificateTemplate(CertificateAgentRequest req) {
+    static String buildDefaultCertificateTemplate(CertificateAgentRequest req) {
         StringBuilder sb = new StringBuilder();
         boolean clinicalEstimate = "임상적 추정".equals(req.getDiagnosisKind());
         String diagnosisPhrase = clinicalEstimate ? "현재 임상 소견상 추정되는 상병에 대해" : "진단된 상병에 대해";
@@ -529,26 +461,6 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
             log.warn("certificate_api 가 계약 밖 llmStatus 값을 보고했습니다: {}", upstreamStatus);
         }
         return upstreamStatus;
-    }
-
-    private GenerateCertificateResponseDTO buildGenerateResponse(
-            String username,
-            String medicalCertificate,
-            String llmStatus,
-            Map<String, Object> verification) {
-        Employee employee = employeeRepository.findByUsername(username);
-        Role role = employee != null ? employee.getRole() : Role.DEFAULT;
-        String accessToken = jwtTokenProvider.generateAccessToken(username, role);
-        String refreshToken = jwtTokenProvider.generateRefreshToken(username);
-
-        GenerateCertificateResponseDTO response = new GenerateCertificateResponseDTO();
-        response.setGrantType("Bearer");
-        response.setAccessToken(accessToken);
-        response.setRefreshToken(refreshToken);
-        response.setMedicalCertificate(medicalCertificate);
-        response.setLlmStatus(llmStatus);
-        response.setVerification(verification);
-        return response;
     }
 
     private String savePdfFile(int historyId, MultipartFile pdfFile) {

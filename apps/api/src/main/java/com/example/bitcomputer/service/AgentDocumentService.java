@@ -2,7 +2,7 @@ package com.example.bitcomputer.service;
 
 import com.example.bitcomputer.model.CertificateFormDTO;
 import com.example.bitcomputer.model.CertificateHistoryDTO;
-import com.example.bitcomputer.model.GenerateCertificateResponseDTO;
+import com.example.bitcomputer.model.CertificateJobStartResponseDTO;
 import com.example.bitcomputer.model.PastPrescriptionDTO;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -33,9 +33,9 @@ public interface AgentDocumentService {
     List<PastPrescriptionDTO> getPastPrescriptions(Integer historyId);
 
     /**
-     * AI 에이전트를 통한 진단서 내용 생성
+     * AI 에이전트 진단서 생성 job 시작. 결과는 GET /api/certificate-jobs/{jobId} 로 폴링한다.
      */
-    GenerateCertificateResponseDTO generateCertificate(
+    CertificateJobStartResponseDTO generateCertificate(
             Integer historyId,
             String certificateType,
             String diagnosisKind,
@@ -44,9 +44,9 @@ public interface AgentDocumentService {
     );
 
     /**
-     * 프론트 성능검사용(엑셀 행 기반) 진단서 내용 생성
+     * 프론트 성능검사용(엑셀 행 기반) 진단서 생성 job 시작
      */
-    GenerateCertificateResponseDTO generateTestCertificate(
+    CertificateJobStartResponseDTO generateTestCertificate(
             String diseaseCode,
             String prescriptionCode,
             String prescriptionName,
@@ -57,7 +57,8 @@ public interface AgentDocumentService {
     );
 
     /**
-     * 진단서 저장 (PDF 파일 + 메타데이터)
+     * 진단서 저장 (PDF 파일 + 메타데이터). certificateJobId 가 DONE 인 job 이면
+     * 그 llmStatus 를 함께 남긴다.
      */
     void saveCertificate(
             Integer historyId,
@@ -65,6 +66,7 @@ public interface AgentDocumentService {
             boolean agentUsed,
             String originalMedicalCertificate,
             String savedMedicalCertificate,
-            String feedbackType
+            String feedbackType,
+            String certificateJobId
     );
 }
