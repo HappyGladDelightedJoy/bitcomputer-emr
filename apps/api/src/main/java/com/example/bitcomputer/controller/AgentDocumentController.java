@@ -19,7 +19,6 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -191,14 +190,10 @@ public class AgentDocumentController {
             String accessToken = jwtTokenProvider.generateAccessToken(username, role);
             String refreshToken = jwtTokenProvider.generateRefreshToken(username);
 
-            // Map.of 는 값이 null 이면 NPE 를 던진다 - 토큰 발급기가 목(mock) 인
-            // 단위 테스트처럼 토큰이 null 로 돌아오는 경우도 저장 자체는
-            // 성공했으므로 200 을 유지해야 한다.
-            Map<String, String> body = new LinkedHashMap<>();
-            body.put("grantType", "Bearer");
-            body.put("accessToken", accessToken);
-            body.put("refreshToken", refreshToken);
-            return ResponseEntity.ok(body);
+            return ResponseEntity.ok(Map.of(
+                    "grantType", "Bearer",
+                    "accessToken", accessToken,
+                    "refreshToken", refreshToken));
         } catch (Exception e) {
             log.error("진단서 저장 오류", e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)

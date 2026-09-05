@@ -25,12 +25,16 @@ import static org.mockito.Mockito.when;
 class AgentDocumentControllerGenerateTest {
 
     private AgentDocumentService service;
+    private JwtTokenProvider jwtTokenProvider;
     private AgentDocumentController controller;
 
     @BeforeEach
     void setUp() {
         service = mock(AgentDocumentService.class);
-        controller = new AgentDocumentController(service, mock(JwtTokenProvider.class));
+        jwtTokenProvider = mock(JwtTokenProvider.class);
+        when(jwtTokenProvider.generateAccessToken(any(), any())).thenReturn("access-token");
+        when(jwtTokenProvider.generateRefreshToken(any())).thenReturn("refresh-token");
+        controller = new AgentDocumentController(service, jwtTokenProvider);
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken("doctor1", null, List.of()));
     }
