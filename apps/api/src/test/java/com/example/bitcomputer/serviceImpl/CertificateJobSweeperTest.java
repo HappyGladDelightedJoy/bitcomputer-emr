@@ -1,0 +1,43 @@
+package com.example.bitcomputer.serviceImpl;
+
+import com.example.bitcomputer.Repository.CertificateJobRepository;
+import com.example.bitcomputer.entity.CertificateJob;
+import com.example.bitcomputer.entity.CertificateJobStatus;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class CertificateJobSweeperTest {
+
+    @Test
+    void marksStalePendingAndRunningAsFailed() {
+        CertificateJobRepository repository = mock(CertificateJobRepository.class);
+        CertificateJob stale = new CertificateJob();
+        stale.setJobId("old");
+        stale.setStatus(CertificateJobStatus.RUNNING);
+        when(repository.findByStatusInAndCreatedAtBefore(any(), any())).thenReturn(List.of(stale));
+
+        new CertificateJobSweeper(repository, 10).sweep();
+
+        assertThat(stale.getStatus()).isEqualTo(CertificateJobStatus.FAILED);
+        assertThat(stale.getLastError()).isEqualTo("timeout");
+        assertThat(stale.getCompletedAt()).isNotNull();
+        verify(repository).save(stale);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Collection<CertificateJobStatus>> statuses = ArgumentCaptor.forClass(Collection.class);
+        ArgumentCaptor<LocalDateTime> before = ArgumentCaptor.forClass(LocalDateTime.class);
+        verify(repository).findByStatusInAndCreatedAtBefore(statuses.capture(), before.capture());
+        assertThat(statuses.getValue()).containsExactlyInAnyOrder(CertificateJobStatus.PENDING, CertificateJobStatus.RUNNING);
+        assertThat(before.getValue()).isBefore(LocalDateTime.now().minusMinutes(9));
+    }
+}
