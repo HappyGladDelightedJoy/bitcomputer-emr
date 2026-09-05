@@ -153,6 +153,15 @@ app = FastAPI(
 )
 
 
+@app.on_event("startup")
+def _start_worker_if_enabled() -> None:
+    # certificate-api 컨테이너만 CERTIFICATE_RABBITMQ_ENABLED=true 다. 같은 이미지의
+    # prescription-api 는 이 env 가 없어 워커를 띄우지 않는다.
+    from certificate_worker import start_certificate_worker_in_background, worker_enabled
+    if worker_enabled():
+        start_certificate_worker_in_background()
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     return {
