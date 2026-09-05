@@ -123,7 +123,8 @@ def test_certificate_generation_is_a_job(doctor: httpx.Client, history_id: int):
     job_id = response.json()["jobId"]
     assert job_id
 
-    for _ in range(60):
+    # 90 x 2s = 180s. 워커 예산(110s) + 여유를 확보한다.
+    for _ in range(90):
         job = doctor.get(f"/api/certificate-jobs/{job_id}")
         assert job.status_code == 200, job.text
         body = job.json()

@@ -73,3 +73,19 @@ def test_stub_provider_ignores_budget(monkeypatch):
     out = ca.run_certificate_generation(_req(), budget_seconds=0.001)
     assert out.llmStatus == "stub"
     assert out.medicalCertificate
+
+
+def test_unparsable_env_timeout_falls_back_and_warns(monkeypatch, caplog):
+    monkeypatch.setenv("LLM_PROVIDER", "real")
+    monkeypatch.setenv("LLM_GATEWAY_BASE_URL", "http://gw/v1")
+    monkeypatch.setenv("LLM_GATEWAY_TIMEOUT_SECONDS", "abc")
+    seen: list[float] = []
+    _capture_timeouts(monkeypatch, seen)
+
+    with caplog.at_level("WARNING"):
+        out = ca.run_certificate_generation(_req(), budget_seconds=50)
+
+    assert out.llmStatus == "real"
+    # 180(fallback) 과 예산 50 중 작은 값이 실제로 쓰인다
+    assert seen and seen[0] <= 50
+    assert any("LLM_GATEWAY_TIMEOUT_SECONDS" in record.message for record in caplog.records)

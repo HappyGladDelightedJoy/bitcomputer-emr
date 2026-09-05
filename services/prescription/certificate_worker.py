@@ -77,6 +77,10 @@ def _rabbit_params() -> pika.ConnectionParameters:
 
 def pump_until_done(connection: Any, worker: threading.Thread, poll_seconds: float = PUMP_INTERVAL_SECONDS) -> None:
     while worker.is_alive():
+        # process_data_events 가 던지는 예외를 여기서 삼키지 않는다. 연결이 이미
+        # 끊긴 경우 여기서 삼키면 아래 publish/ack 가 실패하고, 그 실패는 바깥
+        # 재접속 루프(_consume_forever)가 받아 재연결을 시도한다 - 그 경로는
+        # 그대로 둔다(validation-agent 의 rabbit_worker.pump_until_done 과 동일한 규칙).
         connection.process_data_events(time_limit=poll_seconds)
 
 

@@ -382,9 +382,11 @@ def _safe_verify_certificate(
 
 
 def _env_gateway_timeout() -> float:
+    raw = os.environ.get("LLM_GATEWAY_TIMEOUT_SECONDS", "180")
     try:
-        return float(os.environ.get("LLM_GATEWAY_TIMEOUT_SECONDS", "180"))
+        return float(raw)
     except ValueError:
+        logger.warning("LLM_GATEWAY_TIMEOUT_SECONDS 파싱 실패(%r), 180 으로 대체", raw)
         return 180.0
 
 

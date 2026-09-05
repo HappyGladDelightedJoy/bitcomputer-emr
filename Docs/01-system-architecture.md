@@ -10,7 +10,7 @@ BitComputer는 병원 진료 업무 UI, Spring Boot 업무 API, 여러 Python AI
 | Spring Boot | `bit-spring-boot` | 8080 | 업무 API, DB 저장, AI 서비스 오케스트레이션 |
 | MySQL | `bit-mysql` | 3307 -> 3306 | 환자, 진료, 상병, 처방, 검증 결과, 진단서 저장 |
 | Redis | `bit-redis` | 6379 | 캐시 |
-| RabbitMQ | `bit-rabbitmq` | 5672 / 15672 | 처방 추천/검증 비동기 메시징 |
+| RabbitMQ | `bit-rabbitmq` | 5672 / 15672 | 처방 추천/검증 비동기 메시징 · 진단서 생성 job (`certificate.document.*`) |
 | ArangoDB | `bit-arangodb` | 8529 | 처방 그래프, XrayGraphRAG 그래프/벡터 저장소 |
 | XrayGraphRAG | `bit-xraygraph` | 8000 | X-ray 유사 사례 검색, 질병 후보 추론, 히트맵 |
 | Flask Radiology | `bit-flask-radiology` | 5000 | 기존 X-ray 이상 탐지 엔진 |
@@ -68,6 +68,7 @@ flowchart TB
   Spring <--> Rabbit
 
   Rabbit <--> Val
+  Rabbit <--> Cert
   Val --> Rx
 
   Xray --> Arango
@@ -92,6 +93,7 @@ flowchart LR
   Redis[redis] --> Spring
   Rabbit[rabbitmq] --> Spring
   Rabbit --> Val[validation-agent]
+  Rabbit --> Cert
   GW[llm-gateway] --> Cert
   GW --> Rx
   GW --> Val
