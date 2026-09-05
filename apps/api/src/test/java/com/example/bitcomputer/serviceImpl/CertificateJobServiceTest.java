@@ -123,6 +123,7 @@ class CertificateJobServiceTest {
         CertificateJob job = new CertificateJob();
         job.setJobId("j-1");
         job.setRequestedBy("doctor1");
+        job.setStatus(CertificateJobStatus.PENDING);
         when(repository.findByJobId("j-1")).thenReturn(Optional.of(job));
 
         assertThat(service.getForUser("j-1", "doctor1").getResult()).isNull();
@@ -138,12 +139,18 @@ class CertificateJobServiceTest {
         failed.setJobId("f");
         failed.setStatus(CertificateJobStatus.FAILED);
         failed.setLlmStatus("real");
+        CertificateJob blank = new CertificateJob();
+        blank.setJobId("b");
+        blank.setStatus(CertificateJobStatus.DONE);
+        blank.setLlmStatus("  ");
         when(repository.findByJobId("d")).thenReturn(Optional.of(done));
         when(repository.findByJobId("f")).thenReturn(Optional.of(failed));
+        when(repository.findByJobId("b")).thenReturn(Optional.of(blank));
         when(repository.findByJobId("x")).thenReturn(Optional.empty());
 
         assertThat(service.findLlmStatus("d")).contains("stub");
         assertThat(service.findLlmStatus("f")).isEmpty();
+        assertThat(service.findLlmStatus("b")).isEmpty();
         assertThat(service.findLlmStatus("x")).isEmpty();
         assertThat(service.findLlmStatus(null)).isEmpty();
     }

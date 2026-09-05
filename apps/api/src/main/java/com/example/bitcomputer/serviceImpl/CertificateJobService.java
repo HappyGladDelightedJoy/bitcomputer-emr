@@ -108,7 +108,8 @@ public class CertificateJobService {
         if (jobId == null || jobId.isBlank()) return Optional.empty();
         return repository.findByJobId(jobId)
                 .filter(j -> j.getStatus() == CertificateJobStatus.DONE)
-                .map(CertificateJob::getLlmStatus);
+                .map(CertificateJob::getLlmStatus)
+                .filter(s -> !s.isBlank());
     }
 
     private Map<String, Object> parseMap(String json) {
