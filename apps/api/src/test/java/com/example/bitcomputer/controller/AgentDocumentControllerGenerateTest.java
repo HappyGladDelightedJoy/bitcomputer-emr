@@ -63,6 +63,6 @@ class AgentDocumentControllerGenerateTest {
     void savePassesCertificateJobIdThrough() {
         ResponseEntity<?> res = controller.saveCertificate(42, null, true, "원문", "저장문", "APPROVE", "j-1");
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.OK);
-        verify(service).saveCertificate(42, null, true, "원문", "저장문", "APPROVE", "j-1");
+        verify(service).saveCertificate(42, null, true, "원문", "저장문", "APPROVE", "j-1", "doctor1");
     }
 }

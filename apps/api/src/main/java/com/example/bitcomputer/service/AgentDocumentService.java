@@ -67,6 +67,7 @@ public interface AgentDocumentService {
             String originalMedicalCertificate,
             String savedMedicalCertificate,
             String feedbackType,
-            String certificateJobId
+            String certificateJobId,
+            String username
     );
 }

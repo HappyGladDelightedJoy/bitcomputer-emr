@@ -184,7 +184,7 @@ public class AgentDocumentController {
 
             agentDocumentService.saveCertificate(
                     historyId, pdfFile, agentUsed,
-                    originalMedicalCertificate, savedMedicalCertificate, feedbackType, certificateJobId);
+                    originalMedicalCertificate, savedMedicalCertificate, feedbackType, certificateJobId, username);
 
             // 저장 성공 후 새 토큰 발급 (기존 토큰의 권한을 그대로 유지)
             String accessToken = jwtTokenProvider.generateAccessToken(username, role);

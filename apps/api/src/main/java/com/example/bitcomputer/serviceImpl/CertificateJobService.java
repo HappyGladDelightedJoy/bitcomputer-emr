@@ -103,11 +103,12 @@ public class CertificateJobService {
                 .build();
     }
 
-    /** 저장 시 llm_status 의 유일한 출처. DONE 이 아니면 비어 있다. */
-    public Optional<String> findLlmStatus(String jobId) {
+    /** 저장 시 llm_status 의 유일한 출처. 본인 job 의 DONE 행만 대상이다. */
+    public Optional<String> findLlmStatus(String jobId, String username) {
         if (jobId == null || jobId.isBlank()) return Optional.empty();
         return repository.findByJobId(jobId)
                 .filter(j -> j.getStatus() == CertificateJobStatus.DONE)
+                .filter(j -> j.getRequestedBy() != null && j.getRequestedBy().equals(username))
                 .map(CertificateJob::getLlmStatus)
                 .filter(s -> !s.isBlank());
     }

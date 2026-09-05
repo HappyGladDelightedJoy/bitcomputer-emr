@@ -119,6 +119,24 @@ class CertificateJobResultConsumerTest {
     }
 
     @Test
+    void lateFailedAfterDoneIsIgnored() {
+        job.setStatus(CertificateJobStatus.DONE);
+        job.setCompletedAt(LocalDateTime.now());
+        Map<String, Object> m = msg("FAILED");
+        m.put("error", "gateway timeout");
+        consumer.consume(m);
+        assertThat(job.getStatus()).isEqualTo(CertificateJobStatus.DONE);
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void unknownStatusIsIgnored() {
+        consumer.consume(msg("WEIRD"));
+        assertThat(job.getStatus()).isEqualTo(CertificateJobStatus.PENDING);
+        verify(repository, never()).save(any());
+    }
+
+    @Test
     void unknownJobIsIgnored() {
         when(repository.findByJobId("nope")).thenReturn(Optional.empty());
         Map<String, Object> m = msg("DONE");

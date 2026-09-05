@@ -135,23 +135,27 @@ class CertificateJobServiceTest {
         done.setJobId("d");
         done.setStatus(CertificateJobStatus.DONE);
         done.setLlmStatus("stub");
+        done.setRequestedBy("doctor1");
         CertificateJob failed = new CertificateJob();
         failed.setJobId("f");
         failed.setStatus(CertificateJobStatus.FAILED);
         failed.setLlmStatus("real");
+        failed.setRequestedBy("doctor1");
         CertificateJob blank = new CertificateJob();
         blank.setJobId("b");
         blank.setStatus(CertificateJobStatus.DONE);
         blank.setLlmStatus("  ");
+        blank.setRequestedBy("doctor1");
         when(repository.findByJobId("d")).thenReturn(Optional.of(done));
         when(repository.findByJobId("f")).thenReturn(Optional.of(failed));
         when(repository.findByJobId("b")).thenReturn(Optional.of(blank));
         when(repository.findByJobId("x")).thenReturn(Optional.empty());
 
-        assertThat(service.findLlmStatus("d")).contains("stub");
-        assertThat(service.findLlmStatus("f")).isEmpty();
-        assertThat(service.findLlmStatus("b")).isEmpty();
-        assertThat(service.findLlmStatus("x")).isEmpty();
-        assertThat(service.findLlmStatus(null)).isEmpty();
+        assertThat(service.findLlmStatus("d", "doctor1")).contains("stub");
+        assertThat(service.findLlmStatus("f", "doctor1")).isEmpty();
+        assertThat(service.findLlmStatus("b", "doctor1")).isEmpty();
+        assertThat(service.findLlmStatus("x", "doctor1")).isEmpty();
+        assertThat(service.findLlmStatus(null, "doctor1")).isEmpty();
+        assertThat(service.findLlmStatus("d", "nurse2")).isEmpty();
     }
 }

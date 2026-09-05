@@ -366,7 +366,8 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
             String originalMedicalCertificate,
             String savedMedicalCertificate,
             String feedbackType,
-            String certificateJobId) {
+            String certificateJobId,
+            String username) {
 
         String pdfFilePath = null;
 
@@ -378,7 +379,7 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
         // 브라우저가 보내는 값이라 위조될 수 있다). agentUsed 인데 대응하는 DONE job 이
         // 없으면 "검증 안 됨" 이므로 fallback - real 로 기본값 처리하지 않는다.
         String llmStatus = agentUsed
-                ? certificateJobService.findLlmStatus(certificateJobId).orElse("fallback")
+                ? certificateJobService.findLlmStatus(certificateJobId, username).orElse("fallback")
                 : null;
 
         MedicalCertificateRecord record = new MedicalCertificateRecord();

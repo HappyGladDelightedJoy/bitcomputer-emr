@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -23,6 +24,9 @@ import java.util.Optional;
  *
  * <p>동기 시절의 규칙을 그대로 지킨다 - 소견이 비면 기본 템플릿 + fallback, 그리고
  * 검증기가 본 적 없는 템플릿 문장에는 verification 을 붙이지 않는다.
+ *
+ * <p>이미 DONE/FAILED 로 끝난 job 에는 어떤 뒤늦은 메시지(RUNNING·FAILED·DONE)도
+ * 반영하지 않는다 - 메시지 순서가 뒤바뀌어 와도 먼저 확정된 결과를 덮어쓰지 않기 위함이다.
  */
 @Slf4j
 @ConditionalOnProperty(name = "features.ai.enabled", havingValue = "true", matchIfMissing = true)
@@ -41,7 +45,7 @@ public class CertificateJobResultConsumer {
 
     @RabbitListener(queues = "${certificate.rabbitmq.result-queue:certificate.document.result}")
     public void consume(Map<String, Object> message) {
-        String jobId = String.valueOf(message.get("jobId"));
+        String jobId = Objects.toString(message.get("jobId"), "");
         Optional<CertificateJob> found = repository.findByJobId(jobId);
         if (found.isEmpty()) {
             log.warn("모르는 진단서 job 결과 - jobId={}", jobId);
@@ -52,8 +56,12 @@ public class CertificateJobResultConsumer {
         boolean terminal = job.getStatus() == CertificateJobStatus.DONE
                 || job.getStatus() == CertificateJobStatus.FAILED;
 
+        if (terminal) {
+            log.info("이미 끝난 진단서 job 결과 무시 - jobId={} status={}", jobId, status);
+            return;
+        }
+
         if ("RUNNING".equals(status)) {
-            if (terminal) return; // 순서 역전. 이미 끝난 job 을 되돌리지 않는다
             job.setStatus(CertificateJobStatus.RUNNING);
             job.setStartedAt(LocalDateTime.now(SEOUL_ZONE));
             repository.save(job);
@@ -64,6 +72,10 @@ public class CertificateJobResultConsumer {
             job.setLastError(String.valueOf(message.getOrDefault("error", "certificate worker failed")));
             job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
             repository.save(job);
+            return;
+        }
+        if (!"DONE".equals(status)) {
+            log.warn("계약 밖 status - jobId={} status={}", jobId, status);
             return;
         }
 

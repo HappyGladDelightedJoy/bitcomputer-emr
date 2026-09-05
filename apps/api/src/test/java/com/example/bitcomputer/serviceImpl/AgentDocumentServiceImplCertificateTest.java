@@ -166,9 +166,9 @@ class AgentDocumentServiceImplCertificateTest {
         @DisplayName("agentUsed 이고 job 이 DONE 이면 job 의 llmStatus 를 저장한다")
         void savesLlmStatusFromJob() {
             AgentDocumentServiceImpl service = newService();
-            when(certificateJobService.findLlmStatus("job-1")).thenReturn(Optional.of("stub"));
+            when(certificateJobService.findLlmStatus(eq("job-1"), eq("doctor1"))).thenReturn(Optional.of("stub"));
 
-            service.saveCertificate(HISTORY_ID, null, true, "원문", "저장문", "APPROVE", "job-1");
+            service.saveCertificate(HISTORY_ID, null, true, "원문", "저장문", "APPROVE", "job-1", "doctor1");
 
             ArgumentCaptor<MedicalCertificateRecord> rec = ArgumentCaptor.forClass(MedicalCertificateRecord.class);
             verify(medicalCertificateRepository).save(rec.capture());
@@ -180,9 +180,9 @@ class AgentDocumentServiceImplCertificateTest {
         @DisplayName("agentUsed 인데 job 이 없거나 DONE 이 아니면 fallback 으로 저장한다")
         void missingJobFallsBack() {
             AgentDocumentServiceImpl service = newService();
-            when(certificateJobService.findLlmStatus(any())).thenReturn(Optional.empty());
+            when(certificateJobService.findLlmStatus(any(), any())).thenReturn(Optional.empty());
 
-            service.saveCertificate(HISTORY_ID, null, true, "원문", "저장문", "APPROVE", "job-x");
+            service.saveCertificate(HISTORY_ID, null, true, "원문", "저장문", "APPROVE", "job-x", "doctor1");
 
             ArgumentCaptor<MedicalCertificateRecord> rec = ArgumentCaptor.forClass(MedicalCertificateRecord.class);
             verify(medicalCertificateRepository).save(rec.capture());
@@ -194,12 +194,12 @@ class AgentDocumentServiceImplCertificateTest {
         void notAgentUsedStoresNull() {
             AgentDocumentServiceImpl service = newService();
 
-            service.saveCertificate(HISTORY_ID, null, false, "", "저장문", "NONE", "job-1");
+            service.saveCertificate(HISTORY_ID, null, false, "", "저장문", "NONE", "job-1", "doctor1");
 
             ArgumentCaptor<MedicalCertificateRecord> rec = ArgumentCaptor.forClass(MedicalCertificateRecord.class);
             verify(medicalCertificateRepository).save(rec.capture());
             assertThat(rec.getValue().getLlmStatus()).isNull();
-            verify(certificateJobService, org.mockito.Mockito.never()).findLlmStatus(any());
+            verify(certificateJobService, org.mockito.Mockito.never()).findLlmStatus(any(), any());
         }
     }
 
