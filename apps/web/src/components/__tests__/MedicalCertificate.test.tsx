@@ -18,11 +18,38 @@ vi.mock("@/services", async () => {
   return {
     ...actual,
     generateDocumentCertificateByHistory: vi.fn(),
+    saveDocumentCertificate: vi.fn(),
   };
 });
 
+// jsdom 은 캔버스 렌더링을 구현하지 않아 html2canvas 가 저장 흐름에서 실패한다.
+// createCertificatePdfBlob 이 실제로 캡처를 시도하지 않도록 고정된 결과로 대체한다.
+vi.mock("html2canvas", () => ({
+  default: vi.fn(async () => ({
+    toDataURL: () => "data:image/png;base64,AA==",
+    width: 10,
+    height: 10,
+  })),
+}));
+
+// html2canvas 가 만든 가짜 데이터 URL은 실제 PNG 가 아니므로 pdf-lib 의
+// embedPng 이 이를 파싱하려다 실패한다. PDF 생성 자체는 이 테스트의 관심사가
+// 아니므로 pdf-lib 도 고정된 결과로 대체한다.
+vi.mock("pdf-lib", () => ({
+  PDFDocument: {
+    create: vi.fn(async () => ({
+      addPage: () => ({
+        getSize: () => ({ width: 595.28, height: 841.89 }),
+        drawImage: vi.fn(),
+      }),
+      embedPng: vi.fn(async () => ({})),
+      save: vi.fn(async () => new Uint8Array([1, 2, 3])),
+    })),
+  },
+}));
+
 import MedicalCertificate from "../MedicalCertificate";
-import { generateDocumentCertificateByHistory } from "@/services";
+import { generateDocumentCertificateByHistory, saveDocumentCertificate } from "@/services";
 import type { CertificateItem } from "../CertificateList";
 
 const SELECTED_CERTIFICATE: CertificateItem = {
@@ -319,5 +346,27 @@ describe("진단서 AI 미리보기의 근거 검증 표시", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(screen.queryByText("근거 불일치")).toBeNull();
+  });
+});
+
+describe("진단서 저장이 certificateJobId 를 싣는다", () => {
+  it("AI 소견을 수락한 뒤 저장하면 job id 가 폼에 들어간다", async () => {
+    vi.mocked(generateDocumentCertificateByHistory).mockResolvedValue({
+      medicalCertificate: "환자는 통원 치료가 필요합니다.",
+      llmStatus: "real",
+      certificateJobId: "job-77",
+    });
+    vi.mocked(saveDocumentCertificate).mockResolvedValue({});
+    renderWithAppliedDiagnosis();
+
+    fireEvent.click(screen.getByRole("button", { name: /AI/ }));
+    await waitFor(() => expect(generateDocumentCertificateByHistory).toHaveBeenCalled());
+    fireEvent.click(await screen.findByRole("button", { name: /수락/ }));
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+
+    await waitFor(() => expect(saveDocumentCertificate).toHaveBeenCalled());
+    const form = vi.mocked(saveDocumentCertificate).mock.calls[0][0] as FormData;
+    expect(form.get("certificateJobId")).toBe("job-77");
+    expect(form.get("agentUsed")).toBe("true");
   });
 });
