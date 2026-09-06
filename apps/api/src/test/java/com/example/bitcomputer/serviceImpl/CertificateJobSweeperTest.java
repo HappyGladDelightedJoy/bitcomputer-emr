@@ -38,6 +38,6 @@ class CertificateJobSweeperTest {
         ArgumentCaptor<LocalDateTime> before = ArgumentCaptor.forClass(LocalDateTime.class);
         verify(repository).findByStatusInAndCreatedAtBefore(statuses.capture(), before.capture());
         assertThat(statuses.getValue()).containsExactlyInAnyOrder(CertificateJobStatus.PENDING, CertificateJobStatus.RUNNING);
-        assertThat(before.getValue()).isBefore(LocalDateTime.now().minusMinutes(9));
+        assertThat(before.getValue()).isBefore(LocalDateTime.now(java.time.ZoneId.of("Asia/Seoul")).minusMinutes(9));
     }
 }
