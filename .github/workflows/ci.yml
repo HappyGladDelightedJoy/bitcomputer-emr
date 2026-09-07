@@ -4,7 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'ECR 게시까지 수행 (기본값은 CI·빌드·스캔만)'
+        type: boolean
+        required: false
+        default: false
 
 # 전역은 읽기만. 필요한 잡에서만 연다.
 permissions:
@@ -49,6 +56,7 @@ jobs:
       - id: filter
         uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad  # v3
         with:
+          base: ${{ github.event_name == 'push' && github.event.before || 'main' }}
           # 필터 이름 = ECR 저장소 이름(emr/<이름>). 빌드 컨텍스트는 아래
           # matrix 스텝의 CONTEXTS 가 들고 있다 - 이름과 경로가 다른 것이
           # 넷이라(apps/api, apps/web, services/xray-rag, radiology-legacy)
@@ -56,6 +64,7 @@ jobs:
           filters: |
             ci:
               - '.github/workflows/ci.yml'
+              - '.github/ci/**'
             compose:
               - 'infra/**'
               - 'tests/e2e/**'
@@ -78,13 +87,14 @@ jobs:
         env:
           FILTERS: ${{ toJson(steps.filter.outputs) }}
           CI_CHANGED: ${{ steps.filter.outputs.ci }}
+          FULL_VALIDATION: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           set -euo pipefail
           ALL='["spring-boot","frontend","prescription","llm-gateway","validation-agent","xraygraph","flask-radiology","seeder"]'
           PY_ALL='["prescription","llm-gateway","validation-agent","xray-rag","radiology-legacy"]'
-          if [ "$CI_CHANGED" = "true" ]; then
-            # 워크플로 자체가 바뀌면 전부 돈다. 바뀐 규칙이 모든 서비스에
-            # 적용되는지는 전부 돌려 봐야 안다.
+          if [ "$CI_CHANGED" = "true" ] || [ "$FULL_VALIDATION" = "true" ]; then
+            # 수동 실행과 CI 규칙 변경은 여덟 이미지를 전부 검증한다.
+            # 일반 push/PR 은 변경 경로를 따른다.
             SERVICES="$ALL"; PYTHON="$PY_ALL"
           else
             SERVICES=$(echo "$FILTERS" | jq -c --argjson all "$ALL"               '[to_entries[] | select(.value == "true") | .key] | map(select(. as $k | $all | index($k)))')
@@ -240,6 +250,7 @@ jobs:
     # 통합 경로는 확인해야 한다 - 계약은 서비스를 가로지른다.
     if: |
       always()
+      && needs.changes.result == 'success'
       && needs.api.result != 'failure'
       && needs.web.result != 'failure'
       && needs.services.result != 'failure'
@@ -303,6 +314,7 @@ jobs:
     needs: [changes, api, web]
     if: |
       always()
+      && needs.changes.result == 'success'
       && needs.api.result != 'failure'
       && needs.web.result != 'failure'
       && (needs.changes.outputs.api == 'true'
@@ -385,27 +397,28 @@ jobs:
         working-directory: infra
         run: docker compose -f docker-compose.dr.yml -p bitcomputer-dr logs --tail 200
 
-  # 빌드 1회 -> 그 이미지를 스캔 -> 그 이미지를 push.
+  # 빌드 1회 -> 그 이미지를 스캔. 기본 실행은 여기까지다.
   #
-  # 셋이 같은 이미지를 가리키는지 **이미지 ID 로 대조한다.** 빌드와 스캔이
+  # 둘이 같은 이미지를 가리키는지 **이미지 ID 로 대조한다.** 빌드와 스캔이
   # 다른 이미지를 봤는데 초록으로 끝나면 "스캔 통과" 라는 문장이 아무 뜻도
   # 없어진다.
   #
-  # PR 에서는 돌지 않는다 - 병합 안 된 코드의 이미지를 IMMUTABLE 태그로
-  # 레지스트리에 남기지 않는다.
+  # PR 도 변경 이미지 빌드와 스캔을 수행한다. 게시에는 수동 main 실행과
+  # AWS_OPERATIONS_ENABLED=true, publish=true가 필요하다.
   build-push:
     name: build ${{ matrix.service }}
     needs: [changes, secrets, api, web, services]
     if: |
       always()
+      && needs.changes.result == 'success'
       && needs.secrets.result == 'success'
       && needs.api.result != 'failure'
       && needs.web.result != 'failure'
       && needs.services.result != 'failure'
       && needs.changes.outputs.services != '[]'
-      && github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
+      # OIDC 호출은 아래 수동 게시 게이트를 통과한 스텝에서만 수행한다.
       id-token: write
       contents: read
     strategy:
@@ -434,31 +447,6 @@ jobs:
           echo "context=$C"    >> "$GITHUB_OUTPUT"
           echo "dockerfile=$D" >> "$GITHUB_OUTPUT"
 
-      # 여기서 멈추는지 명시한다.
-      #
-      # 변수가 비어서 push 가 조용히 건너뛰어졌는데 잡은 초록인 상황을 막는다.
-      # OIDC 롤이 아직 없으면 빌드·스캔까지가 이 런의 성과이고, 그 사실이
-      # 로그에 남아야 한다.
-      - id: gate
-        run: |
-          if [ -n "${{ vars.AWS_CI_ROLE_ARN }}" ]; then
-            echo "push=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "push=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::push NOT_RUN - vars.AWS_CI_ROLE_ARN 미설정. 빌드와 스캔만 수행한다."
-          fi
-
-      - name: AWS 자격 (OIDC)
-        if: steps.gate.outputs.push == 'true'
-        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a  # v4
-        with:
-          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      - id: ecr
-        if: steps.gate.outputs.push == 'true'
-        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd  # v2
-
       # buildx 를 docker-container 드라이버로 띄운다. 기본 docker 드라이버는
       # type=gha 캐시 백엔드를 지원하지 않는다.
       - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e  # v4.3.0
@@ -466,21 +454,16 @@ jobs:
       - id: ref
         run: |
           set -euo pipefail
-          REG="${{ steps.ecr.outputs.registry }}"
-          # 레지스트리를 모르는 단계(OIDC 미설정)에서도 빌드는 한다.
-          [ -n "$REG" ] || REG="local"
-          echo "ref=$REG/${{ env.ECR_NAMESPACE }}/${{ matrix.service }}:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "ref=local/emr-ci/${{ matrix.service }}:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       # 레이어 캐시를 GitHub Actions 캐시에 둔다. 서비스마다 scope 를 나눈다 -
       # 한 스코프에 다 넣으면 xraygraph 의 torch 레이어(2GB 안팎)가 다른 서비스
       # 캐시를 밀어낸다. 레포 캐시 상한은 10GB 라 mode=max 여도 오래된 것부터
       # 비워진다 - 캐시 미스는 느려질 뿐 결과가 달라지지는 않는다.
       #
-      # load:true 로 로컬 docker 에 싣는다. 뒤의 Trivy 스캔과 push 가 "방금
-      # 빌드한 그 이미지" 를 보게 하려는 것이다 - 액션이 바로 push 하면 스캔이
-      # 레지스트리의 것을 다시 당겨야 하고 게이트가 push 뒤로 밀린다.
-      # provenance 를 끈다. 켜면 매니페스트 리스트가 되어 아래 digest 교차확인이
-      # 단일 이미지 digest 와 어긋난다.
+      # load:true 로 로컬 docker 에 싣고 Trivy 로 스캔한다. 게시를 선택해도
+      # 이 이미지를 다시 빌드하지 않고 ID 를 대조한 다음 태그를 붙인다.
+      # provenance:false 는 로컬 단일 이미지 검사와 선택적 게시를 위한 설정이다.
       - id: buildx
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7.3.0
         with:
@@ -578,22 +561,123 @@ jobs:
           path: ${{ runner.temp }}/scan/
           retention-days: 30
 
-      - name: ECR push
-        if: steps.gate.outputs.push == 'true'
-        run: docker push '${{ steps.build.outputs.ref }}'
-
-      # docker 가 말한 digest 와 ECR 이 말한 digest 를 대조한다.
-      - name: digest 교차확인
-        if: steps.gate.outputs.push == 'true'
+      # 기본 실행은 자격 증명·ECR 로그인·게시를 호출하지 않는다.
+      # 수동 게시를 요청했는데 설정이 없으면 성공으로 위장하지 않고 실패한다.
+      - name: Require explicitly enabled manual main cloud operation
+        id: cloud-guard
+        if: github.event_name == 'workflow_dispatch' && inputs.publish == true
+        env:
+          AWS_OPERATIONS_ENABLED: ${{ vars.AWS_OPERATIONS_ENABLED }}
+        shell: bash
         run: |
           set -euo pipefail
-          LOCAL="$(docker inspect --format '{{index .RepoDigests 0}}' '${{ steps.build.outputs.ref }}' | sed 's/.*@//')"
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main && "$AWS_OPERATIONS_ENABLED" == true ]] || {
+            echo '::error::AWS operations require an explicitly enabled manual main run.'; exit 1;
+          }
+
+      - id: gate
+        env:
+          PUBLISH_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.AWS_OPERATIONS_ENABLED == 'true' && inputs.publish == true }}
+          AWS_CI_ROLE_ARN: ${{ vars.AWS_CI_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          if [ "$PUBLISH_REQUESTED" != "true" ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::ECR publication NOT RUN - CI, build and scan only."
+            exit 0
+          fi
+          [[ "$AWS_CI_ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/.+ ]] \
+            || { echo "::error::vars.AWS_CI_ROLE_ARN is missing or invalid"; exit 1; }
+          [ "$ECR_NAMESPACE" = "emr" ] \
+            || { echo "::error::Only emr repositories are allowed"; exit 1; }
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      - name: AWS 자격 (OIDC)
+        if: steps.gate.outputs.publish == 'true'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a  # v4
+        with:
+          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        if: steps.gate.outputs.publish == 'true'
+        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd  # v2
+
+      - id: publish
+        name: ECR push
+        if: steps.gate.outputs.publish == 'true'
+        env:
+          LOCAL_REF: ${{ steps.build.outputs.ref }}
+          SCANNED_IMAGE_ID: ${{ steps.build.outputs.image_id }}
+          ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          set -euo pipefail
+          [ -n "$ECR_REGISTRY" ] || { echo "::error::ECR registry is empty"; exit 1; }
+          ACTUAL="$(docker image inspect -f '{{.Id}}' "$LOCAL_REF")"
+          [ "$ACTUAL" = "$SCANNED_IMAGE_ID" ] \
+            || { echo "::error::Publication image differs from the scanned image"; exit 1; }
+          REF="$ECR_REGISTRY/$ECR_NAMESPACE/$SERVICE:sha-${GITHUB_SHA::7}"
+          docker tag "$LOCAL_REF" "$REF"
+          docker push "$REF"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+
+      # docker 가 말한 digest 와 ECR 이 말한 digest 를 대조한다.
+      # Docker image ID 는 설정 해시이며 이 ECR manifest digest 와는 별개다.
+      - id: publication
+        name: manifest digest 교차확인
+        if: steps.gate.outputs.publish == 'true'
+        env:
+          PUBLISHED_REF: ${{ steps.publish.outputs.ref }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          set -euo pipefail
+          REPOSITORY="${PUBLISHED_REF%:*}"
+          LOCAL="$(docker image inspect --format '{{json .RepoDigests}}' "$PUBLISHED_REF" \
+            | jq -r --arg repository "$REPOSITORY" '.[] | select(startswith($repository + "@")) | split("@")[1]')"
           REMOTE="$(aws ecr describe-images \
-            --repository-name '${{ env.ECR_NAMESPACE }}/${{ matrix.service }}' \
+            --repository-name "$ECR_NAMESPACE/$SERVICE" \
             --image-ids "imageTag=sha-${GITHUB_SHA::7}" \
             --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$REMOTE" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::ECR manifest digest is missing or invalid"; exit 1; }
           [ "$LOCAL" = "$REMOTE" ] || { echo "::error::digest 불일치 docker=$LOCAL ecr=$REMOTE"; exit 1; }
+          echo "verified=true" >> "$GITHUB_OUTPUT"
+          echo "digest=$REMOTE" >> "$GITHUB_OUTPUT"
           echo "digest 일치: $REMOTE"
+
+      - name: 빌드 및 게시 결과 요약
+        if: always()
+        env:
+          SERVICE: ${{ matrix.service }}
+          LOCAL_REF: ${{ steps.build.outputs.ref }}
+          LOCAL_IMAGE_ID: ${{ steps.build.outputs.image_id }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+          PUBLICATION_VERIFIED: ${{ steps.publication.outputs.verified }}
+          PUBLISHED_REF: ${{ steps.publish.outputs.ref }}
+          MANIFEST_DIGEST: ${{ steps.publication.outputs.digest }}
+        run: |
+          {
+            echo "### Image: $SERVICE"
+            echo
+            echo "Local build reference: ${LOCAL_REF:-NOT BUILT}"
+            echo "Local Docker image ID (configuration hash): ${LOCAL_IMAGE_ID:-NOT BUILT}"
+            echo
+            if [ "$PUBLICATION_VERIFIED" = "true" ]; then
+              echo "ECR publication: PUBLISHED; manifest digest verified."
+              echo "Immutable ECR reference: ${PUBLISHED_REF%:*}@$MANIFEST_DIGEST"
+            elif [ "$PUBLISH_OUTCOME" = "success" ]; then
+              echo "ECR publication: PUSHED, but manifest verification failed."
+            elif [ "$PUBLISH_OUTCOME" = "failure" ]; then
+              echo "ECR publication: FAILED; no verified release reference."
+            else
+              echo "ECR publication: NOT RUN."
+              echo "Release report: NOT RUN unless explicit publication and all CI checks pass."
+            fi
+            echo
+            echo "Local Docker image IDs are not ECR manifest digests."
+            echo "AWS deployment: NOT RUN."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # 브랜치 룰셋의 required check 는 이것 하나만 등록한다.
   #
@@ -601,7 +685,9 @@ jobs:
   # 잡을 추가할 때 두 곳을 같이 고친다.
   ci-gate:
     name: ci-gate
-    if: always()
+    if: |
+      always()
+
     needs: [changes, secrets, api, web, services, e2e, dr, build-push]
     runs-on: ubuntu-latest
     steps:
@@ -626,3 +712,113 @@ jobs:
           done
           [ "$fail" = "0" ] || exit 1
           echo "ci-gate PASS"
+
+  # 게시와 모든 CI 검사가 성공한 수동 실행에서만 ECR 불변 참조를 만든다.
+  # GitOps 저장소를 수정하거나 실제 AWS 배포를 실행하지 않는다.
+  release-report:
+    name: release report
+    needs: [changes, build-push, ci-gate]
+    if: |
+      needs.changes.result == 'success'
+      && needs.build-push.result == 'success'
+      && needs.ci-gate.result == 'success'
+      && github.event_name == 'workflow_dispatch'
+      && github.ref == 'refs/heads/main'
+      && vars.AWS_OPERATIONS_ENABLED == 'true'
+      && inputs.publish == true
+      && vars.AWS_CI_ROLE_ARN != ''
+      && needs.changes.outputs.services != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: AWS 자격 (OIDC)
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a  # v4
+        with:
+          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd  # v2
+
+      - name: 불변 이미지 보고서 생성
+        env:
+          CHANGED_SERVICES: ${{ needs.changes.outputs.services }}
+          ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
+          SOURCE_REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::source SHA 형식이 올바르지 않다"; exit 1; }
+          [ -n "$ECR_REGISTRY" ] \
+            || { echo "::error::ECR registry 를 확인할 수 없다"; exit 1; }
+          [ "$ECR_NAMESPACE" = "emr" ] \
+            || { echo "::error::Only emr repositories are allowed"; exit 1; }
+          echo "$CHANGED_SERVICES" | jq -e \
+            'type == "array" and length > 0 and all(.[]; type == "string")' >/dev/null \
+            || { echo "::error::변경 서비스 목록이 비었거나 잘못되었다"; exit 1; }
+
+          tag="sha-${SOURCE_SHA:0:7}"
+          jq -n \
+            --arg source_repository "$SOURCE_REPOSITORY" \
+            --arg source_sha "$SOURCE_SHA" \
+            --arg run_url "$RUN_URL" \
+            '{schema_version: 1, source_repository: $source_repository, source_sha: $source_sha, run_url: $run_url, images: {}}' \
+            > release-images.json
+
+          while IFS= read -r service; do
+            case "$service" in
+              spring-boot|frontend|prescription|llm-gateway|validation-agent|xraygraph|flask-radiology|seeder) ;;
+              *) echo "::error::Unknown service: $service"; exit 1 ;;
+            esac
+            repository_path="$ECR_NAMESPACE/$service"
+            repository="$ECR_REGISTRY/$repository_path"
+            digest="$(aws ecr describe-images \
+              --region "$AWS_REGION" \
+              --repository-name "$repository_path" \
+              --image-ids "imageTag=$tag" \
+              --query 'imageDetails[0].imageDigest' \
+              --output text)"
+
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] \
+              || { echo "::error::$repository_path:$tag digest 가 없거나 형식이 잘못되었다"; exit 1; }
+
+            jq \
+              --arg service "$service" \
+              --arg repository "$repository" \
+              --arg tag "$tag" \
+              --arg digest "$digest" \
+              --arg immutable_ref "$repository@$digest" \
+              '.images[$service] = {repository: $repository, tag: $tag, digest: $digest, immutable_ref: $immutable_ref}' \
+              release-images.json > release-images.next.json
+            mv release-images.next.json release-images.json
+          done < <(echo "$CHANGED_SERVICES" | jq -r '.[]')
+
+          expected="$(echo "$CHANGED_SERVICES" | jq 'length')"
+          actual="$(jq '.images | length' release-images.json)"
+          [ "$actual" = "$expected" ] \
+            || { echo "::error::보고서 이미지 수가 변경 서비스 수와 다르다"; exit 1; }
+
+          {
+            echo "## Release images"
+            echo
+            echo "이 수동 실행에서 ECR 에 게시하고 manifest digest 를 확인한 이미지 ${actual}개입니다."
+            echo
+            echo "| Service | Tag | Immutable ECR reference |"
+            echo "| --- | --- | --- |"
+            jq -r '.images | to_entries[] | "| `\(.key)` | `\(.value.tag)` | `\(.value.immutable_ref)` |"' release-images.json
+            echo
+            echo "전체 기계 판독 정보는 release-images 아티팩트의 release-images.json 에 있습니다."
+            echo "AWS deployment: NOT RUN. GitOps PR 은 생성·승인·병합하지 않습니다."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: release-images-${{ github.run_id }}
+          path: release-images.json
+          if-no-files-found: error
+          retention-days: 30
