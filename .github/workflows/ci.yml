@@ -269,12 +269,14 @@ jobs:
           df -h /
       - name: up
         working-directory: infra
-        # E2E 는 로그인 -> 환자 -> 상병 -> AI 처방 추천 경로만 검증한다.
-        # torch 를 설치하는 flask-radiology / xraygraph 와 이 경로에 관여하지 않는
-        # certificate-api / validation-agent / frontend 는 빌드하지 않는다.
-        # 러너 디스크(14GB)로는 전체 이미지를 빌드할 수 없다.
+        # E2E 는 로그인 -> 환자 -> 상병 -> AI 처방 추천 -> 진단서 job 경로를 검증한다.
+        # torch 를 설치하는 flask-radiology / xraygraph 와 frontend / validation-agent 는
+        # 빌드하지 않는다. 러너 디스크(14GB)로는 전체 이미지를 빌드할 수 없다.
+        # certificate-api 는 prescription-api 와 같은 이미지라 추가 빌드가 없고,
+        # llm-gateway 는 작다(stub 이라도 컨테이너는 떠야 certificate-api 가 뜬다).
         run: |
-          docker compose --env-file .env up -d --build             mysql redis rabbitmq arangodb arango-init prescription-api spring-boot
+          docker compose --env-file .env up -d --build \
+            mysql redis rabbitmq arangodb arango-init llm-gateway prescription-api certificate-api spring-boot
       - name: wait for api
         run: |
           for i in $(seq 1 60); do

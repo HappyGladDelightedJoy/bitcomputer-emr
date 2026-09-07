@@ -36,9 +36,10 @@ describe("RADIOLOGY_ANALYZE_TIMEOUT_MS", () => {
 
   it("Java RestTemplate read-timeout-ms 보다 작아야 한다", () => {
     // 이쪽이 더 크면 Java 가 이미 포기한 요청을 브라우저가 계속 기다린다.
-    // 문서 생성 경로(DOCUMENT_API_TIMEOUT_MS)와 방향이 반대인데, 그쪽은 Java 를
-    // 거쳐 게이트웨이까지 가는 긴 경로라 브라우저가 더 오래 기다려야 하고,
-    // 이쪽은 Java 안에서 끝나는 호출이라 Java 가 상한을 쥔다.
+    // 문서 생성 경로(CERTIFICATE_POLL_INTERVAL_MS x CERTIFICATE_POLL_MAX_ATTEMPTS)와
+    // 방향이 반대인데, 그쪽은 202 + jobId 를 받아 브라우저가 직접 폴링하는 비동기
+    // 경로라 총 대기 시간을 브라우저가 쥐고, 이쪽은 Java 안에서 끝나는 동기 호출이라
+    // Java 가 상한을 쥔다.
     expect(RADIOLOGY_ANALYZE_TIMEOUT_MS).toBeLessThan(JAVA_REST_TEMPLATE_READ_TIMEOUT_MS);
   });
 });

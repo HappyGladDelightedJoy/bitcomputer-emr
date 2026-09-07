@@ -213,12 +213,21 @@ export default function MedicalCertificate({
     verification?: Verification | null;
   } | null>(null);
   const [resolvedAiRound, setResolvedAiRound] = useState<AiModalResolution | null>(null);
+  const [certificateJobId, setCertificateJobId] = useState<string | null>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
   const certificatePageRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setAiPreviewModal(null);
     setResolvedAiRound(null);
   }, [patientInfo?.patientId, selected?.id, diagnosisApply?.historyId]);
+
+  // 언마운트 시 진행 중인 AI 생성 요청(폴링 포함)을 취소한다.
+  useEffect(() => {
+    return () => {
+      aiAbortRef.current?.abort();
+    };
+  }, []);
 
   // 진단서 종류 선택 시 진단일·발급일을 오늘(로컬) 날짜로 채움
   useEffect(() => {
@@ -347,15 +356,22 @@ export default function MedicalCertificate({
       return;
     }
     setAiGenerating(true);
+    aiAbortRef.current?.abort();
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
     try {
-      const res = await generateDocumentCertificateByHistory({
-        historyId,
-        certificateType: selected.type === "military" ? "MILITARY" : "GENERAL",
-        diagnosisKind: getDiagnosisKind(selected.type),
-        purpose: selected.type === "general" ? fieldValues[selected.type].purpose ?? "" : "",
-      });
+      const res = await generateDocumentCertificateByHistory(
+        {
+          historyId,
+          certificateType: selected.type === "military" ? "MILITARY" : "GENERAL",
+          diagnosisKind: getDiagnosisKind(selected.type),
+          purpose: selected.type === "general" ? fieldValues[selected.type].purpose ?? "" : "",
+        },
+        { signal: controller.signal }
+      );
       const text = res.medicalCertificate ?? res.medical_certificate ?? "";
       setResolvedAiRound(null);
+      setCertificateJobId(res.certificateJobId ?? null);
       setAiPreviewModal({ text, llmStatus: res.llmStatus, verification: res.verification });
     } catch (error: unknown) {
       console.error("AI 문서 생성 실패", error);
@@ -420,6 +436,9 @@ export default function MedicalCertificate({
       );
       formData.append("savedMedicalCertificate", savedOpinion);
       formData.append("feedbackType", getFeedbackType());
+      if (resolvedAiRound != null && certificateJobId) {
+        formData.append("certificateJobId", certificateJobId);
+      }
       await saveDocumentCertificate(formData);
       setNoticeModal("진단서 내용이 DB에 저장되었습니다.");
     } catch (error: unknown) {

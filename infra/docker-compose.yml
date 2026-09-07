@@ -137,10 +137,21 @@ services:
       LLM_PROVIDER: ${LLM_PROVIDER:-real}
       LLM_VERIFICATION_NLI: ${LLM_VERIFICATION_NLI:-off}
       LLM_VERIFICATION_NLI_TIMEOUT_SECONDS: ${LLM_VERIFICATION_NLI_TIMEOUT_SECONDS:-30}
+      # 진단서 job 워커. 같은 이미지의 prescription-api 는 이 env 가 없어 안 띄운다.
+      CERTIFICATE_RABBITMQ_ENABLED: "true"
+      CERTIFICATE_JOB_BUDGET_SECONDS: ${CERTIFICATE_JOB_BUDGET_SECONDS:-110}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-guest}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-guest}
+      CERTIFICATE_RABBITMQ_REQUEST_QUEUE: certificate.document.request
+      CERTIFICATE_RABBITMQ_RESULT_QUEUE: certificate.document.result
     ports:
       - "5001:5001"
     depends_on:
       llm-gateway:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:5001/health', timeout=5)\""]

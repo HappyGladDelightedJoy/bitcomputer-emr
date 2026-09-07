@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional
 
@@ -152,6 +153,15 @@ app = FastAPI(
 )
 
 
+@app.on_event("startup")
+def _start_worker_if_enabled() -> None:
+    # certificate-api 컨테이너만 CERTIFICATE_RABBITMQ_ENABLED=true 다. 같은 이미지의
+    # prescription-api 는 이 env 가 없어 워커를 띄우지 않는다.
+    from certificate_worker import start_certificate_worker_in_background, worker_enabled
+    if worker_enabled():
+        start_certificate_worker_in_background()
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     return {
@@ -161,13 +171,17 @@ def health() -> dict[str, Any]:
     }
 
 
-def _invoke_gateway_text(system_prompt: str, user_prompt: str, model: str) -> str:
+def _invoke_gateway_text(
+    system_prompt: str, user_prompt: str, model: str, timeout: Optional[float] = None
+) -> str:
     """게이트웨이를 통해 진단서 소견 텍스트를 받는다.
 
     자격증명은 게이트웨이가 갖는다(spec §3.1). temperature 는 보내지 않는다 —
     luna 계약이며 게이트웨이가 어차피 제거한다(spec §5). ``model`` 은 호출자가
     실제로 payload 에 실릴 값을 명시적으로 넘긴다 — 여기서 다시 환경변수를
     읽으면 호출자의 trace 가 기록한 모델과 실제로 보낸 모델이 어긋날 수 있다.
+    ``timeout`` 이 주어지면(워커의 잔여 예산) 그 값을 그대로 쓰고, None 이면
+    기존처럼 LLM_GATEWAY_TIMEOUT_SECONDS 를 읽는다.
     """
     base_url = os.environ.get("LLM_GATEWAY_BASE_URL")
     if not base_url:
@@ -182,23 +196,24 @@ def _invoke_gateway_text(system_prompt: str, user_prompt: str, model: str) -> st
             {"role": "user", "content": user_prompt},
         ],
     }
-    # LLM_TIMEOUT_SECONDS 가 아니다 — 그 이름은 게이트웨이의 1회 시도당 타임아웃
-    # (services/llm-gateway/app/config.py) 이 이미 쓰고 있다. infra/.env 는
-    # 한 파일을 공유하고 이 파일은 override=True 로 로드하므로, 이름이 같으면
-    # 운영자가 "게이트웨이 타임아웃"을 의도해 값을 바꿔도 이 호출자의 총
-    # 대기시간까지 함께 바뀌어 재시도가 전부 무의미해진다(최종 리뷰 IMPORTANT).
-    timeout_raw = os.environ.get("LLM_GATEWAY_TIMEOUT_SECONDS", "180")
-    try:
-        timeout = float(timeout_raw)
-    except ValueError as exc:
-        # certificate_api.py:143(구) — try 밖에서 ValueError 가 그대로 터지면
-        # 트레이스백이 노출된 500 이 나간다. 잘못된 설정값도 "실패 계약"
-        # 안에서 다뤄져야 한다(GC-2).
-        logger.exception("LLM_GATEWAY_TIMEOUT_SECONDS 파싱 실패: %r", timeout_raw)
-        raise HTTPException(
-            status_code=503,
-            detail=f"LLM_GATEWAY_TIMEOUT_SECONDS 설정이 올바르지 않습니다: {timeout_raw!r}",
-        ) from exc
+    if timeout is None:
+        # LLM_TIMEOUT_SECONDS 가 아니다 — 그 이름은 게이트웨이의 1회 시도당 타임아웃
+        # (services/llm-gateway/app/config.py) 이 이미 쓰고 있다. infra/.env 는
+        # 한 파일을 공유하고 이 파일은 override=True 로 로드하므로, 이름이 같으면
+        # 운영자가 "게이트웨이 타임아웃"을 의도해 값을 바꿔도 이 호출자의 총
+        # 대기시간까지 함께 바뀌어 재시도가 전부 무의미해진다(최종 리뷰 IMPORTANT).
+        timeout_raw = os.environ.get("LLM_GATEWAY_TIMEOUT_SECONDS", "180")
+        try:
+            timeout = float(timeout_raw)
+        except ValueError as exc:
+            # certificate_api.py:143(구) — try 밖에서 ValueError 가 그대로 터지면
+            # 트레이스백이 노출된 500 이 나간다. 잘못된 설정값도 "실패 계약"
+            # 안에서 다뤄져야 한다(GC-2).
+            logger.exception("LLM_GATEWAY_TIMEOUT_SECONDS 파싱 실패: %r", timeout_raw)
+            raise HTTPException(
+                status_code=503,
+                detail=f"LLM_GATEWAY_TIMEOUT_SECONDS 설정이 올바르지 않습니다: {timeout_raw!r}",
+            ) from exc
     try:
         with httpx.Client(timeout=timeout) as client:
             response = client.post(
@@ -323,8 +338,14 @@ def _call_certificate_nli(premise: str, hypothesis: str, timeout: float) -> str:
         return str(response.json()["choices"][0]["message"]["content"])
 
 
-def _safe_verify_certificate(req: Any, text: str) -> Dict[str, Any]:
-    """검증을 돌리되 본 응답을 실패시키지 않는다(GC-4)."""
+def _safe_verify_certificate(
+    req: Any, text: str, nli_budget_seconds: Optional[float] = None
+) -> Dict[str, Any]:
+    """검증을 돌리되 본 응답을 실패시키지 않는다(GC-4).
+
+    ``nli_budget_seconds`` 가 주어지면(워커의 잔여 예산) NLI 호출 예산으로
+    그 값을 쓰고, None 이면 기존처럼 모듈 상수 NLI_TIMEOUT_SECONDS 를 쓴다.
+    """
     try:
         result = verify_certificate(
             diseases=getattr(req, "diseases", None) or [],
@@ -344,7 +365,7 @@ def _safe_verify_certificate(req: Any, text: str) -> Dict[str, Any]:
                 # 문장마다 새로 지급되는 예산이 아니다. 여기서 명시적으로
                 # 넘기지 않으면 verify_certificate_nli 의 함수 기본값만 쓰이게
                 # 되어, 문장이 여럿인 소견에서 예산이 문장 수만큼 불어난다.
-                budget_seconds=NLI_TIMEOUT_SECONDS,
+                budget_seconds=NLI_TIMEOUT_SECONDS if nli_budget_seconds is None else nli_budget_seconds,
             ))
         return VerificationResult(
             status=aggregate_status(checks),
@@ -360,8 +381,32 @@ def _safe_verify_certificate(req: Any, text: str) -> Dict[str, Any]:
         }
 
 
-@app.post("/api/ai/document/generate", response_model=CertificateGenerateResponse)
-def generate_certificate(req: CertificateGenerateRequest) -> CertificateGenerateResponse:
+def _env_gateway_timeout() -> float:
+    raw = os.environ.get("LLM_GATEWAY_TIMEOUT_SECONDS", "180")
+    try:
+        return float(raw)
+    except ValueError:
+        logger.warning("LLM_GATEWAY_TIMEOUT_SECONDS 파싱 실패(%r), 180 으로 대체", raw)
+        return 180.0
+
+
+def run_certificate_generation(
+    req: CertificateGenerateRequest,
+    budget_seconds: Optional[float] = None,
+) -> CertificateGenerateResponse:
+    """HTTP 라우트와 RabbitMQ 워커가 공유하는 생성 본체.
+
+    budget_seconds 가 있으면 게이트웨이·NLI 타임아웃을 잔여 예산으로 자른다.
+    워커는 브로커 close 문턱(2 x heartbeat) 안에 끝나야 하므로 예산 없이 돌면
+    안 된다. HTTP 라우트는 예전처럼 환경변수 타임아웃만 쓴다(None).
+    """
+    started = time.monotonic()
+
+    def _remaining() -> Optional[float]:
+        if budget_seconds is None:
+            return None
+        return budget_seconds - (time.monotonic() - started)
+
     user_msg = build_certificate_agent_prompt(
         patient_gender=req.patient_gender,
         patient_age=req.patient_age,
@@ -373,29 +418,32 @@ def generate_certificate(req: CertificateGenerateRequest) -> CertificateGenerate
         diagnoses=[d.model_dump() for d in req.diagnoses],
         certificate_type=req.certificate_type,
     )
-
-    logger.info(
-        "진단서 생성 요청 - history_id=%d, type=%s",
-        req.history_id,
-        req.certificate_type,
-    )
+    logger.info("진단서 생성 요청 - history_id=%d, type=%s", req.history_id, req.certificate_type)
 
     if resolve_provider() == "stub":
         certificate = stub_certificate_response(req)
         llm_status = "stub"
     else:
-        wire_model = _default_llm_model()
-        certificate = _invoke_gateway_text(SYSTEM_CERTIFICATE, user_msg, wire_model)
+        remaining = _remaining()
+        if remaining is not None and remaining <= 0:
+            raise RuntimeError("budget_exhausted")
+        timeout = None if remaining is None else min(_env_gateway_timeout(), remaining)
+        certificate = _invoke_gateway_text(SYSTEM_CERTIFICATE, user_msg, _default_llm_model(), timeout=timeout)
         llm_status = "real"
 
-    logger.info(
-        "진단서 생성 완료 - history_id=%d, length=%d", req.history_id, len(certificate)
-    )
+    remaining = _remaining()
+    nli_budget = None if remaining is None else max(0.0, min(NLI_TIMEOUT_SECONDS, remaining))
+    logger.info("진단서 생성 완료 - history_id=%d, length=%d", req.history_id, len(certificate))
     return CertificateGenerateResponse(
         medicalCertificate=certificate,
         llmStatus=llm_status,
-        verification=_safe_verify_certificate(req, certificate),
+        verification=_safe_verify_certificate(req, certificate, nli_budget_seconds=nli_budget),
     )
+
+
+@app.post("/api/ai/document/generate", response_model=CertificateGenerateResponse)
+def generate_certificate(req: CertificateGenerateRequest) -> CertificateGenerateResponse:
+    return run_certificate_generation(req)
 
 
 if __name__ == "__main__":

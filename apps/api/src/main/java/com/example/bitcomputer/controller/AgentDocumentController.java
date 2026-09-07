@@ -5,8 +5,8 @@ import com.example.bitcomputer.entity.Role;
 import com.example.bitcomputer.jwt.JwtTokenProvider;
 import com.example.bitcomputer.model.CertificateFormDTO;
 import com.example.bitcomputer.model.CertificateHistoryDTO;
+import com.example.bitcomputer.model.CertificateJobStartResponseDTO;
 import com.example.bitcomputer.model.GenerateCertificateRequestDTO;
-import com.example.bitcomputer.model.GenerateCertificateResponseDTO;
 import com.example.bitcomputer.model.GenerateTestCertificateRequestDTO;
 import com.example.bitcomputer.model.PastPrescriptionDTO;
 import com.example.bitcomputer.service.AgentDocumentService;
@@ -95,6 +95,7 @@ public class AgentDocumentController {
     /**
      * AI 에이전트 진단서 기재 (병무용 / 일반)
      * POST /api/agent/document/generate
+     * 202 + jobId. 결과는 GET /api/certificate-jobs/{jobId} 로 폴링한다.
      */
     @Audited(action = "CERTIFICATE_GENERATE")
     @PostMapping("/generate")
@@ -106,7 +107,7 @@ public class AgentDocumentController {
                         .body(Map.of("error", "인증 정보가 없습니다."));
             }
 
-            GenerateCertificateResponseDTO response =
+            CertificateJobStartResponseDTO response =
                     agentDocumentService.generateCertificate(
                             request.getHistoryId(),
                             request.getCertificateType(),
@@ -114,7 +115,7 @@ public class AgentDocumentController {
                             request.getPurpose(),
                             username);
 
-            return ResponseEntity.ok(response);
+            return ResponseEntity.status(HttpStatus.ACCEPTED).body(response);
         } catch (jakarta.persistence.EntityNotFoundException e) {
             log.warn("진단서 생성 - 대상 없음: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
@@ -129,6 +130,7 @@ public class AgentDocumentController {
     /**
      * AI 에이전트 진단서 기재 (엑셀 행 기반 테스트용)
      * POST /api/agent/document/generate-test
+     * 202 + jobId. 결과는 GET /api/certificate-jobs/{jobId} 로 폴링한다.
      */
     @PostMapping("/generate-test")
     public ResponseEntity<?> generateCertificateTest(@RequestBody GenerateTestCertificateRequestDTO request) {
@@ -139,7 +141,7 @@ public class AgentDocumentController {
                         .body(Map.of("error", "인증 정보가 없습니다."));
             }
 
-            GenerateCertificateResponseDTO response = agentDocumentService.generateTestCertificate(
+            CertificateJobStartResponseDTO response = agentDocumentService.generateTestCertificate(
                     request.getDiseaseCode(),
                     request.getPrescriptionCode(),
                     request.getPrescriptionName(),
@@ -148,7 +150,7 @@ public class AgentDocumentController {
                     request.getPurpose(),
                     username
             );
-            return ResponseEntity.ok(response);
+            return ResponseEntity.status(HttpStatus.ACCEPTED).body(response);
         } catch (IllegalArgumentException e) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                     .body(Map.of("error", e.getMessage()));
@@ -170,7 +172,8 @@ public class AgentDocumentController {
             @RequestParam("agentUsed") boolean agentUsed,
             @RequestParam(value = "originalMedicalCertificate", required = false) String originalMedicalCertificate,
             @RequestParam(value = "savedMedicalCertificate", required = false) String savedMedicalCertificate,
-            @RequestParam(value = "feedbackType", required = false, defaultValue = "NONE") String feedbackType) {
+            @RequestParam(value = "feedbackType", required = false, defaultValue = "NONE") String feedbackType,
+            @RequestParam(value = "certificateJobId", required = false) String certificateJobId) {
         try {
             String username = currentUsername();
             if (username == null) {
@@ -181,7 +184,7 @@ public class AgentDocumentController {
 
             agentDocumentService.saveCertificate(
                     historyId, pdfFile, agentUsed,
-                    originalMedicalCertificate, savedMedicalCertificate, feedbackType);
+                    originalMedicalCertificate, savedMedicalCertificate, feedbackType, certificateJobId, username);
 
             // 저장 성공 후 새 토큰 발급 (기존 토큰의 권한을 그대로 유지)
             String accessToken = jwtTokenProvider.generateAccessToken(username, role);
@@ -190,8 +193,7 @@ public class AgentDocumentController {
             return ResponseEntity.ok(Map.of(
                     "grantType", "Bearer",
                     "accessToken", accessToken,
-                    "refreshToken", refreshToken
-            ));
+                    "refreshToken", refreshToken));
         } catch (Exception e) {
             log.error("진단서 저장 오류", e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)

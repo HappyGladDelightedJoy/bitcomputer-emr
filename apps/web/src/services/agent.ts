@@ -1,5 +1,6 @@
 import type { InternalAxiosRequestConfig } from "axios";
-import { http, post } from "./http/client";
+import { get, http, post } from "./http/client";
+import { HttpError } from "./http/types";
 import { fetchDiagnosesPage } from "./diagnoses";
 import type { Verification } from "@/utils/verificationNotice";
 
@@ -42,9 +43,10 @@ export interface DocumentEvaluateResponse {
 }
 
 export interface DocumentGenerateResponse {
-  grantType: string;
-  accessToken: string;
-  refreshToken: string;
+  /** 예전 동기 응답의 잔재. 비동기 전환 후에는 채워지지 않는다. */
+  grantType?: string;
+  accessToken?: string;
+  refreshToken?: string;
   /** 백엔드(JSON) camelCase */
   medicalCertificate: string;
   /** 스네이크 케이스 응답 호환 */
@@ -53,35 +55,134 @@ export interface DocumentGenerateResponse {
   llmStatus?: string | null;
   /** 소견이 조회 결과로 추적되는지. llmStatus 와 다른 축(spec §7.1). */
   verification?: Verification | null;
+  /** 이 소견을 만든 job. /save 에 실어 보내면 백엔드가 llmStatus 를 그 job 에서 읽는다. */
+  certificateJobId?: string;
 }
 
-// 최종 리뷰 IMPORTANT: 이 값은 Java 의 http.client.rest-template.read-timeout-ms
-// (apps/api/src/main/resources/application.properties, 180000ms) 보다 커야
-// 한다 — 작으면 브라우저가 Java 보다 먼저 포기해버려, Java/게이트웨이가 아직
-// 정상적으로 처리 중인 요청도 사용자에게는 실패로 보인다. 이 값을 낮출 때는
-// Java 의 read-timeout-ms 도 함께 검토한다(infra/.env.example 의
-// LLM_GATEWAY_TIMEOUT_SECONDS 주석 참고).
-export const DOCUMENT_API_TIMEOUT_MS = 200000;
+export type CertificateJobStatus = "PENDING" | "RUNNING" | "DONE" | "FAILED";
+
+export interface CertificateJobStartResponse {
+  jobId: string;
+  historyId: number | null;
+  status: CertificateJobStatus;
+}
+
+export interface CertificateJobResponse {
+  jobId: string;
+  historyId: number | null;
+  status: CertificateJobStatus;
+  result?: {
+    medicalCertificate?: string;
+    llmStatus?: string | null;
+    verification?: Verification | null;
+  } | null;
+  lastError?: string | null;
+}
+
+// 진단서 생성은 최대 180초(LLM 45s x 3회 + NLI)라 CloudFront/ALB 의 60초 안에
+// 동기로 못 끝난다. 백엔드가 202 + jobId 를 주고 브라우저가 폴링한다.
+// 2초 x 90회 = 180초. Java 동기 시절의 read-timeout(180s) 이상을 유지한다.
+export const CERTIFICATE_POLL_INTERVAL_MS = 2000;
+export const CERTIFICATE_POLL_MAX_ATTEMPTS = 90;
+export const CERTIFICATE_POLL_REQUEST_TIMEOUT_MS = 10000;
+// 폴링 GET 은 네트워크 일시 오류(타임아웃, 순간적인 5xx 등)에 관용적이어야 한다 -
+// 매 요청마다 실패했다고 바로 포기하면 서버가 잠깐 느려지기만 해도 생성이 실패로 뜬다.
+// 다만 401/404 처럼 재시도해도 나아지지 않는 오류는 즉시 포기한다.
+export const CERTIFICATE_POLL_MAX_CONSECUTIVE_FAILURES = 3;
+const CERTIFICATE_START_TIMEOUT_MS = 15000;
+
+export async function getCertificateJob(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<CertificateJobResponse> {
+  return get<CertificateJobResponse>(`/api/certificate-jobs/${jobId}`, {
+    timeout: CERTIFICATE_POLL_REQUEST_TIMEOUT_MS,
+    signal,
+  });
+}
+
+const defaultSleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("진단서 생성이 취소되었습니다."));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
+      window.clearTimeout(timer);
+      reject(new Error("진단서 생성이 취소되었습니다."));
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
+export async function pollCertificateJob(
+  jobId: string,
+  options?: { signal?: AbortSignal; sleep?: (ms: number, signal?: AbortSignal) => Promise<void> }
+): Promise<CertificateJobResponse> {
+  const sleep = options?.sleep ?? defaultSleep;
+  const signal = options?.signal;
+  let consecutiveFailures = 0;
+  for (let attempt = 0; attempt < CERTIFICATE_POLL_MAX_ATTEMPTS; attempt += 1) {
+    if (signal?.aborted) throw new Error("진단서 생성이 취소되었습니다.");
+    let job: CertificateJobResponse | null = null;
+    try {
+      job = await getCertificateJob(jobId, signal);
+      consecutiveFailures = 0;
+    } catch (error) {
+      if (error instanceof HttpError && (error.status === 401 || error.status === 404)) {
+        throw error;
+      }
+      consecutiveFailures += 1;
+      if (consecutiveFailures >= CERTIFICATE_POLL_MAX_CONSECUTIVE_FAILURES) {
+        throw error;
+      }
+    }
+    if (job && (job.status === "DONE" || job.status === "FAILED")) return job;
+    await sleep(CERTIFICATE_POLL_INTERVAL_MS, signal);
+  }
+  throw new Error("진단서 생성 대기 시간이 초과되었습니다.");
+}
+
+async function startAndAwaitCertificate<B>(
+  path: string,
+  body: B,
+  options?: { signal?: AbortSignal }
+): Promise<DocumentGenerateResponse> {
+  const started = await post<CertificateJobStartResponse, B>(path, body, {
+    timeout: CERTIFICATE_START_TIMEOUT_MS,
+    signal: options?.signal,
+  });
+  const job = await pollCertificateJob(started.jobId, { signal: options?.signal });
+  if (job.status === "FAILED") {
+    throw new Error(job.lastError || "진단서 생성에 실패했습니다.");
+  }
+  return {
+    medicalCertificate: job.result?.medicalCertificate ?? "",
+    llmStatus: job.result?.llmStatus ?? null,
+    verification: job.result?.verification ?? null,
+    certificateJobId: job.jobId,
+  };
+}
 
 export async function generateDocumentCertificate(
-  body: DocumentGenerateRequest
+  body: DocumentGenerateRequest,
+  options?: { signal?: AbortSignal }
 ): Promise<DocumentGenerateResponse> {
-  return post<DocumentGenerateResponse, DocumentGenerateRequest>(
-    "/api/agent/document/generate-test",
-    body,
-    { timeout: DOCUMENT_API_TIMEOUT_MS }
-  );
+  return startAndAwaitCertificate("/api/agent/document/generate-test", body, options);
 }
 
 export async function generateDocumentCertificateByHistory(
-  body: DocumentGenerateByHistoryRequest
+  body: DocumentGenerateByHistoryRequest,
+  options?: { signal?: AbortSignal }
 ): Promise<DocumentGenerateResponse> {
-  return post<DocumentGenerateResponse, DocumentGenerateByHistoryRequest>(
-    "/api/agent/document/generate",
-    body,
-    { timeout: DOCUMENT_API_TIMEOUT_MS }
-  );
+  return startAndAwaitCertificate("/api/agent/document/generate", body, options);
 }
+
+// /evaluate 는 동기 경로 그대로(죽은 기능, Docs/03 §7).
+const CERTIFICATE_EVALUATE_TIMEOUT_MS = 200000;
 
 export async function evaluateDocumentCertificate(
   body: DocumentEvaluateRequest
@@ -89,7 +190,7 @@ export async function evaluateDocumentCertificate(
   return post<DocumentEvaluateResponse, DocumentEvaluateRequest>(
     "/api/agent/document/evaluate",
     body,
-    { timeout: DOCUMENT_API_TIMEOUT_MS }
+    { timeout: CERTIFICATE_EVALUATE_TIMEOUT_MS }
   );
 }
 
