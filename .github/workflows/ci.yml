@@ -13,6 +13,8 @@ permissions:
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
+  # 연속 main 병합의 서비스별 변경을 잃지 않도록 대기 실행도 보존한다.
+  queue: max
 
 env:
   AWS_REGION: ap-northeast-2
@@ -684,6 +686,7 @@ jobs:
     concurrency:
       group: emr-prod-gitops-pr
       cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:

@@ -541,7 +541,15 @@ class EndToEndPromotionTests(unittest.TestCase):
 class WorkflowBoundaryTests(unittest.TestCase):
     def setUp(self):
         import yaml
-        self.jobs = yaml.safe_load(Path(__file__).parents[1].joinpath('workflows/ci.yml').read_text(encoding='utf-8'))['jobs']
+        self.workflow = yaml.safe_load(Path(__file__).parents[1].joinpath('workflows/ci.yml').read_text(encoding='utf-8'))
+        self.jobs = self.workflow['jobs']
+
+    def test_multiple_pending_main_runs_and_promotions_are_preserved(self):
+        # cancel-in-progress:false alone still replaces a previous pending run.
+        for concurrency in (self.workflow['concurrency'], self.jobs['gitops-pr']['concurrency']):
+            with self.subTest(group=concurrency['group']):
+                self.assertEqual(concurrency.get('queue'), 'max')
+                self.assertIs(concurrency.get('cancel-in-progress', False), False)
 
     def test_promotion_runs_only_after_main_publication_and_all_checks(self):
         context = {'github.event_name': 'push', 'github.ref': 'refs/heads/main',

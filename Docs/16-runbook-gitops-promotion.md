@@ -22,6 +22,8 @@
 
 열린 배포 PR 하나에 서비스별 변경을 누적한다.
 
+main CI와 PR 갱신 작업에는 `queue: max`를 설정한다. `cancel-in-progress: false`만 있으면 실행 중인 CI는 보존돼도 이전 **대기 실행**은 새 실행으로 교체될 수 있다. 서비스별 변경만 빌드하므로 대기 실행을 함께 보존해야 한다. GitHub의 최대 대기 수는 100개이며, 한도를 넘어 취소되거나 사람이 취소한 실행은 해당 실행을 확인하고 다시 실행해야 한다. 자세한 동작은 [GitHub 동시 실행 제어 문서](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)를 따른다.
+
 제안 ID를 branch 커밋과 PR 본문에 함께 기록한다. 이전 PR이 병합/거절된 후 새 branch 커밋만 남아도, 서로 다른 제안을 혼동하지 않고 PR 생성을 복구한다. 병합과 branch 갱신이 겹쳤다면 GitHub의 실제 `merge_commit_sha`에 포함되지 않은 이미지 변경을 다음 제안으로 넘긴다.
 
 | 상황 | 처리 |
@@ -69,7 +71,9 @@
 ```bash
 python -m pip install PyYAML==6.0.2
 python -m unittest discover -s .github/ci -p 'test_*.py' -v
-actionlint .github/workflows/ci.yml
+actionlint -ignore '^unexpected key "queue" for "concurrency" section\.' .github/workflows/ci.yml
 ```
+
+actionlint 1.7.12는 GitHub의 `queue` 키를 아직 지원하지 않으므로 해당 진단만 제외한다. 대기열 값은 테스트에서 확인하고 GitHub의 실제 워크플로 검증도 통과해야 한다.
 
 테스트는 실제 YAML 태그 변경과 git 커밋 이력, CI의 실행 조건 및 최종 게이트를 확인한다. GitHub/ECR 외부 호출은 테스트 경계에서 대체하며 운영 저장소나 AWS를 수정하지 않는다.
