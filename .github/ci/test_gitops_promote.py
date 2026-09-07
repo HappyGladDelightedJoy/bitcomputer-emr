@@ -17,6 +17,7 @@ except ModuleNotFoundError:
     promotion = None
 
 A, B, C, D = (letter * 40 for letter in 'abcd')
+P1, P2 = '1' * 32, '2' * 32
 DIGEST = 'sha256:' + '1' * 64
 REGISTRY = '987622176301.dkr.ecr.ap-northeast-2.amazonaws.com'
 BASE = '''# 운영 환경 주석을 보존한다.
@@ -67,7 +68,7 @@ class LinearHistory:
 def snapshot(**overrides):
     data = dict(base_sha='1' * 40, base_tree='2' * 40, base_values=BASE,
                 head_sha=None, head_values=None, ancestor_values=None,
-                head_source=None, pr=None)
+                head_source=None, head_proposal_id=P1, merged_values=None, pr=None)
     data.update(overrides)
     return data
 
@@ -301,7 +302,7 @@ class GitHubWriteTests(unittest.TestCase):
         pr = dict(number=7, state='open', merged_at=None, body=self.body, html_url='https://example.test/7')
         self.pulls.append(pr)
         self.state.update(head_sha='3' * 40, head_values=self.plan['values'], ancestor_values=BASE,
-                          head_source=B, pr=copy.deepcopy(pr))
+                          head_source=B, head_proposal_id=self.plan['proposal_id'], pr=copy.deepcopy(pr))
 
     def test_new_release_writes_only_values_and_opens_a_manual_merge_pr(self):
         self.assertEqual(self.api.publish(self.state, self.plan, self.body), 'https://example.test/8')
@@ -361,7 +362,8 @@ class GitHubWriteTests(unittest.TestCase):
             self.api.publish(self.state, self.plan, self.body)
         self.assertEqual(self.refs[promotion.BRANCH], '5' * 40)
         self.assertEqual(self.pulls, [])
-        self.state.update(head_sha='5' * 40, head_values=self.plan['values'], head_source=B)
+        self.state.update(head_sha='5' * 40, head_values=self.plan['values'], head_source=B,
+                          head_proposal_id=self.plan['proposal_id'])
         self.api.request = original
         self.api.publish(self.state, self.plan, self.body)
         self.assertEqual(len(self.commits), 1)
@@ -369,21 +371,26 @@ class GitHubWriteTests(unittest.TestCase):
 
 
 class SnapshotTests(unittest.TestCase):
-    def read(self, pr_state='open', merged_at=None, branch='3' * 40, latest_pr_head='3' * 40):
+    def read(self, pr_state='open', merged_at=None, branch='3' * 40, latest_pr_head='3' * 40,
+             head_proposal=None, pr_proposal=P1):
         proposed = edit(BASE, 'frontend', 'sha-aaaaaaa', 'sha-bbbbbbb')
         source = C if branch == '5' * 40 else B
+        head_proposal = head_proposal or (P2 if branch == '5' * 40 else P1)
         self.pr = dict(number=7, state=pr_state, merged_at=merged_at, head={'sha': latest_pr_head},
-                       body=promotion.BODY_START + promotion.BODY_END, html_url='https://example.test/7')
+                       merge_commit_sha='6' * 40 if merged_at else None,
+                       body=promotion.BODY_START + f'\n<!-- EMR-Proposal: {pr_proposal} -->\n<!-- EMR-Source: {B} -->\n'
+                            + promotion.BODY_END, html_url='https://example.test/7')
         self.responses = {
             'git/ref/heads/main': {'object': {'sha': '1' * 40}},
             'git/ref/heads/' + promotion.BRANCH: {'object': {'sha': branch}} if branch else None,
             'git/commits/' + '1' * 40: {'tree': {'sha': '2' * 40}},
-            'git/commits/' + '3' * 40: {'message': promotion.MARKER + '\nEMR-Source: ' + B},
-            'git/commits/' + '5' * 40: {'message': promotion.MARKER + '\nEMR-Source: ' + source},
+            'git/commits/' + '3' * 40: {'message': promotion.MARKER + '\nEMR-Source: ' + B + '\nEMR-Proposal: ' + P1},
+            'git/commits/' + '5' * 40: {'message': promotion.MARKER + '\nEMR-Source: ' + source + '\nEMR-Proposal: ' + head_proposal},
             'pulls/7': self.pr,
         }
         for sha, text in [('1' * 40, BASE), ('3' * 40, proposed),
-                          ('5' * 40, edit(proposed, 'spring-boot', 'sha-aaaaaaa', 'sha-ccccccc'))]:
+                          ('5' * 40, edit(proposed, 'spring-boot', 'sha-aaaaaaa', 'sha-ccccccc')),
+                          ('6' * 40, proposed)]:
             self.responses[f'contents/{promotion.VALUES_PATH}?ref={sha}'] = dict(
                 type='file', encoding='base64', content=base64.b64encode(text.encode()).decode())
         if branch:
@@ -421,6 +428,36 @@ class SnapshotTests(unittest.TestCase):
         self.responses['git/commits/' + '3' * 40]['message'] = '사람이 수정한 커밋'
         with self.assertRaisesRegex(ValueError, '사람이 작성한 커밋'):
             api.snapshot()
+
+    def test_rejected_pr_then_failed_new_pr_creation_recovers_without_head_sha_assumptions(self):
+        api = self.read('closed', branch='5' * 40, latest_pr_head='5' * 40)
+        text = edit(BASE, 'spring-boot', 'sha-aaaaaaa', 'sha-ccccccc')
+        self.responses[f'contents/{promotion.VALUES_PATH}?ref={"5" * 40}']['content'] = base64.b64encode(text.encode()).decode()
+        state = api.snapshot()
+        retried = promotion.plan_update(state, {'spring-boot': receipt('spring-boot', C)}, C, LinearHistory())
+        self.assertEqual(retried['status'], 'update')
+        later = promotion.plan_update(state, {'llm-gateway': receipt('llm-gateway', D)}, D, LinearHistory())
+        self.assertIn('spring-boot', later['changed'])
+        self.assertNotIn('frontend', later['changed'])
+
+    def test_rejection_matches_proposal_id_even_when_closed_head_sha_drifts(self):
+        state = self.read('closed', branch='5' * 40, latest_pr_head='3' * 40, head_proposal=P1).snapshot()
+        result = promotion.plan_update(state, {'spring-boot': receipt('spring-boot', C)}, C, LinearHistory())
+        self.assertEqual(result['status'], 'rejected')
+
+    def test_commit_landing_after_pr_merge_preserves_only_unmerged_services(self):
+        api = self.read('closed', '2026-09-07T12:00:00Z', branch='5' * 40,
+                        latest_pr_head='5' * 40, head_proposal=P1)
+        merged = edit(BASE, 'frontend', 'sha-aaaaaaa', 'sha-bbbbbbb')
+        self.responses[f'contents/{promotion.VALUES_PATH}?ref={"1" * 40}']['content'] = base64.b64encode(merged.encode()).decode()
+        state = api.snapshot()
+        result = promotion.plan_update(state, {'llm-gateway': receipt('llm-gateway', D)}, D, LinearHistory())
+        self.assertEqual(set(result['changed']), {'spring-boot', 'llm-gateway'})
+
+    def test_completed_merge_does_not_resurrect_a_later_manual_rollback(self):
+        state = self.read('closed', '2026-09-07T12:00:00Z').snapshot()
+        result = promotion.plan_update(state, {'llm-gateway': receipt('llm-gateway', C)}, C, LinearHistory())
+        self.assertEqual(set(result['changed']), {'llm-gateway'})
 
 
 class EndToEndPromotionTests(unittest.TestCase):

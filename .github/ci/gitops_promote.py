@@ -11,6 +11,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 APP_REPO = 'HappyGladDelightedJoy/bitcomputer-emr'
 GITOPS_REPO = 'HappyGladDelightedJoy/bitcomputer-gitops'
@@ -124,10 +125,20 @@ def plan_update(state, records, source_sha, history):
     if pr and pr['state'] == 'closed' and not pr['merged_at']:
         if history.ancestor(source_sha, state['head_source']):
             return {'status': 'rejected', 'changed': {}}
+    merged_tail = state.get('merged_values')
+    if merged_tail:
+        # 사람의 Merge 직후 branch 갱신이 도착했으면 실제 merge 결과에
+        # 포함되지 않은 서비스만 다음 PR로 넘긴다. 과거 수동 롤백은 되살리지 않는다.
+        ancestor = read_tags(merged_tail)
+        proposed = read_tags(state['head_values'])
+        for service, tag in proposed.items():
+            proposed[service] = 'sha-' + newer_sha(ancestor[service][4:], tag[4:], history)[:7]
+        pending = any(proposed[name] != ancestor[name] for name in PATHS)
     high_water = source_sha
     if pending:
-        ancestor = read_tags(state['ancestor_values'])
-        proposed = read_tags(state['head_values'])
+        if not merged_tail:
+            ancestor = read_tags(state['ancestor_values'])
+            proposed = read_tags(state['head_values'])
         # YAML dump로 전체 파일을 다시 쓰지 않는다. 주석·인프라 설정도 보호한다.
         neutral = {name: 'sha-0000000' for name in PATHS}
         ensure(rewrite_values(state['ancestor_values'], neutral) == rewrite_values(state['head_values'], neutral),
@@ -145,7 +156,8 @@ def plan_update(state, records, source_sha, history):
     changed = {name: (base[name], tag) for name, tag in desired.items() if base[name] != tag}
     return dict(status='update' if changed else 'noop', changed=changed,
                 values=rewrite_values(state['base_values'], {name: pair[1] for name, pair in changed.items()}),
-                source_sha=high_water)
+                source_sha=high_water,
+                proposal_id=state['head_proposal_id'] if pending and not merged_tail else uuid.uuid4().hex)
 
 
 def pr_body(plan, digests, run_id, original=''):
@@ -154,6 +166,8 @@ def pr_body(plan, digests, run_id, original=''):
         rows.append(f'| {service} | `{old}` | `{new}` | `{digests[service]}` |')
     block = '\n'.join([
         BODY_START,
+        f'<!-- EMR-Proposal: {plan["proposal_id"]} -->',
+        f'<!-- EMR-Source: {plan["source_sha"]} -->',
         'EMR CI가 게시한 이미지의 prod 배포 제안입니다. **사람이 검토하고 Merge해야 배포됩니다.**', '',
         '열린 PR에 이전 실행의 미병합 이미지 변경도 누적합니다. 새 커밋이 추가되면 최신 diff와 GitOps 검사를 다시 확인하세요.', '',
         f'- 이번 검증 실행: https://github.com/{APP_REPO}/actions/runs/{run_id}',
@@ -174,7 +188,7 @@ class GitHistory:
     def resolve(self, value):
         ensure(re.fullmatch(r'[0-9a-f]{7}|[0-9a-f]{40}', value), '잘못된 EMR 커밋')
         result = subprocess.run(['git', 'rev-parse', '--verify', value + '^{commit}'],
-                                capture_output=True, text=True, encoding='utf-8')
+                                capture_output=True, text=True, encoding='utf-8', errors='replace')
         ensure(result.returncode == 0 and SHA.fullmatch(result.stdout.strip()),
                f'EMR 커밋을 유일하게 확인할 수 없습니다: {value}')
         return result.stdout.strip()
@@ -240,6 +254,13 @@ class GitHub:
         ensure(data.get('type') == 'file' and data.get('encoding') == 'base64', 'prod values 파일 확인 실패')
         return base64.b64decode(data['content']).decode('utf-8')
 
+    @staticmethod
+    def metadata(text):
+        sources = re.findall(r'EMR-Source: ([0-9a-f]{40})(?:\s|$)', text)
+        proposals = re.findall(r'EMR-Proposal: ([0-9a-f]{32})(?:\s|$)', text)
+        ensure(len(sources) == len(proposals) == 1, '자동 배포 제안의 식별 기록을 확인할 수 없습니다.')
+        return sources[0], proposals[0]
+
     def snapshot(self):
         base_sha = self.ref('main')
         ensure(base_sha, 'GitOps main을 읽을 수 없습니다.')
@@ -250,30 +271,32 @@ class GitHub:
         previous = opened or self.pulls('all')
         pr = self.request('GET', f'pulls/{previous[0]["number"]}') if previous else None
         ensure(not opened or (head_sha and pr['head']['sha'] == head_sha), 'PR과 브랜치가 변경되었습니다.')
-        if pr and pr['state'] == 'open':
+        if pr:
             ensure(BODY_START in (pr['body'] or '') and BODY_END in (pr['body'] or ''),
                    '자동 생성한 배포 PR을 식별할 수 없습니다.')
-        # 앞 PR은 이미 병합됐지만 다음 제안의 branch push만 성공했을 수 있다.
-        # 이 미완료 제안을 다음 실행에 누적하고 PR 생성만 복구한다.
-        if pr and pr['merged_at'] and head_sha and head_sha != pr['head']['sha']:
-            pr = None
+        pr_source, pr_proposal = self.metadata(pr['body']) if pr else (None, None)
         state = dict(base_sha=base_sha, base_tree=base_commit['tree']['sha'], base_values=self.values(base_sha),
-                     head_sha=head_sha, head_values=None, ancestor_values=None, head_source=None, pr=pr)
+                     head_sha=head_sha, head_values=None, ancestor_values=None, head_source=pr_source,
+                     head_proposal_id=None, merged_values=None, pr=pr)
         # 사람이 닫으면서 브랜치를 지웠어도 같은 실행이 거절된 PR을 다시 만들지 않는다.
-        source_head = head_sha or (pr['head']['sha'] if pr else None)
-        if source_head:
-            commit = self.request('GET', f'git/commits/{source_head}')
-            match = re.search(r'^EMR-Source: ([0-9a-f]{40})$', commit['message'], re.MULTILINE)
-            ensure(MARKER in commit['message'].splitlines() and match,
-                   '자동 배포 브랜치에 사람이 작성한 커밋이 있습니다. 자동 갱신을 멈춥니다.')
-            state['head_source'] = match.group(1)
         if head_sha:
+            commit = self.request('GET', f'git/commits/{head_sha}')
+            ensure(MARKER in commit['message'].splitlines(),
+                   '자동 배포 브랜치에 사람이 작성한 커밋이 있습니다. 자동 갱신을 멈춥니다.')
+            state['head_source'], state['head_proposal_id'] = self.metadata(commit['message'])
+            if pr and state['head_proposal_id'] != pr_proposal:
+                ensure(pr['state'] == 'closed', '열린 PR과 브랜치의 제안 ID가 다릅니다.')
+                # 이전 PR의 종료 이유와 무관하게 새 제안의 branch만 남은 경우다.
+                pr = state['pr'] = None
             state['head_values'] = self.values(head_sha)
-            if pr is None or pr['state'] == 'open':
+            if pr is None or pr['state'] == 'open' or pr['merged_at']:
                 comparison = self.request('GET', f'compare/{base_sha}...{head_sha}')
                 ensure({item['filename'] for item in comparison['files']} <= {VALUES_PATH},
                        '대기 PR에 이미지 태그 외 파일 변경이 있습니다.')
                 state['ancestor_values'] = self.values(comparison['merge_base_commit']['sha'])
+                if pr and pr['merged_at']:
+                    ensure(SHA.fullmatch(pr.get('merge_commit_sha') or ''), '병합 결과 커밋을 확인할 수 없습니다.')
+                    state['merged_values'] = self.values(pr['merge_commit_sha'])
         return state
 
     def publish(self, state, plan, body):
@@ -285,12 +308,13 @@ class GitHub:
             current = self.request('GET', f'pulls/{pr["number"]}')
             ensure(current['state'] == 'open' and current['body'] == pr['body'],
                    'PR 상태 또는 검토 메모가 변경되었습니다. 자동 갱신을 멈춥니다.')
-        if state['head_values'] != plan['values']:
+        if state['head_values'] != plan['values'] or state['head_proposal_id'] != plan['proposal_id']:
             tree = self.request('POST', 'git/trees', dict(base_tree=state['base_tree'], tree=[
                 dict(path=VALUES_PATH, mode='100644', type='blob', content=plan['values'])]))
             parents = list(dict.fromkeys(filter(None, [state['head_sha'], state['base_sha']])))
             commit = self.request('POST', 'git/commits', dict(
-                message=f'chore(prod): update EMR images\n\n{MARKER}\nEMR-Source: {plan["source_sha"]}',
+                message=(f'chore(prod): update EMR images\n\n{MARKER}\nEMR-Source: {plan["source_sha"]}'
+                         f'\nEMR-Proposal: {plan["proposal_id"]}'),
                 tree=tree['sha'], parents=parents,
                 author=dict(name='github-actions[bot]', email='41898282+github-actions[bot]@users.noreply.github.com')))
             if state['head_sha']:
