@@ -123,7 +123,8 @@ def plan_update(state, records, source_sha, history):
     pr = state['pr']
     pending = state['head_sha'] and (pr is None or pr['state'] == 'open')
     if pr and pr['state'] == 'closed' and not pr['merged_at']:
-        if history.ancestor(source_sha, state['head_source']):
+        if any(history.ancestor(source_sha, barrier)
+               for barrier in state.get('rejected_sources', [state['head_source']])):
             return {'status': 'rejected', 'changed': {}}
     merged_tail = state.get('merged_values')
     if merged_tail:
@@ -277,13 +278,20 @@ class GitHub:
         pr_source, pr_proposal = self.metadata(pr['body']) if pr else (None, None)
         state = dict(base_sha=base_sha, base_tree=base_commit['tree']['sha'], base_values=self.values(base_sha),
                      head_sha=head_sha, head_values=None, ancestor_values=None, head_source=pr_source,
-                     head_proposal_id=None, merged_values=None, pr=pr)
+                     head_proposal_id=None, merged_values=None, pr=pr,
+                     rejected_sources=[pr_source] if pr_source else [])
         # 사람이 닫으면서 브랜치를 지웠어도 같은 실행이 거절된 PR을 다시 만들지 않는다.
+        if not head_sha and pr and pr['state'] == 'closed' and not pr['merged_at']:
+            closed_commit = self.request('GET', f'git/commits/{pr["head"]["sha"]}')
+            closed_source, closed_proposal = self.metadata(closed_commit['message'])
+            ensure(closed_proposal == pr_proposal, '종료 PR의 마지막 제안을 확인할 수 없습니다.')
+            state['rejected_sources'].append(closed_source)
         if head_sha:
             commit = self.request('GET', f'git/commits/{head_sha}')
             ensure(MARKER in commit['message'].splitlines(),
                    '자동 배포 브랜치에 사람이 작성한 커밋이 있습니다. 자동 갱신을 멈춥니다.')
             state['head_source'], state['head_proposal_id'] = self.metadata(commit['message'])
+            state['rejected_sources'].append(state['head_source'])
             if pr and state['head_proposal_id'] != pr_proposal:
                 ensure(pr['state'] == 'closed', '열린 PR과 브랜치의 제안 ID가 다릅니다.')
                 # 이전 PR의 종료 이유와 무관하게 새 제안의 branch만 남은 경우다.

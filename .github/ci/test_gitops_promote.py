@@ -459,6 +459,28 @@ class SnapshotTests(unittest.TestCase):
         result = promotion.plan_update(state, {'llm-gateway': receipt('llm-gateway', C)}, C, LinearHistory())
         self.assertEqual(set(result['changed']), {'llm-gateway'})
 
+    def test_deleted_branch_rejection_uses_final_commit_even_when_pr_body_update_failed(self):
+        api = self.read('closed', branch=None, latest_pr_head='5' * 40)
+        self.responses['git/commits/' + '5' * 40]['message'] = (
+            promotion.MARKER + '\nEMR-Source: ' + C + '\nEMR-Proposal: ' + P1)
+        state = api.snapshot()
+        result = promotion.plan_update(state, {'spring-boot': receipt('spring-boot', C)}, C, LinearHistory())
+        self.assertEqual(result['status'], 'rejected')
+
+    def test_deleted_branch_rejection_does_not_regress_a_newer_body_source(self):
+        api = self.read('closed', branch=None)
+        self.pr['body'] = self.pr['body'].replace('EMR-Source: ' + B, 'EMR-Source: ' + C)
+        state = api.snapshot()
+        result = promotion.plan_update(state, {'spring-boot': receipt('spring-boot', C)}, C, LinearHistory())
+        self.assertEqual(result['status'], 'rejected')
+
+    def test_deleted_branch_with_unrelated_closed_head_evidence_fails_closed(self):
+        api = self.read('closed', branch=None, latest_pr_head='5' * 40)
+        self.responses['git/commits/' + '5' * 40]['message'] = (
+            promotion.MARKER + '\nEMR-Source: ' + C + '\nEMR-Proposal: ' + P2)
+        with self.assertRaisesRegex(ValueError, '종료 PR'):
+            api.snapshot()
+
 
 class EndToEndPromotionTests(unittest.TestCase):
     def test_ecr_digest_mismatch_prevents_any_github_access(self):
