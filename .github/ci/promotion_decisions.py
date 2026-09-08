@@ -5,10 +5,9 @@ import json
 from pathlib import Path
 import re
 
-APP_REPO = 'HappyGladDelightedJoy/bitcomputer-emr'
+from promotion_config import APP_REPO, GITOPS_PR_JOB_NAME, SERVICES
+
 DECISIONS_PATH = '.github/gitops/promotion-decisions.json'
-SERVICES = {'spring-boot', 'frontend', 'prescription', 'llm-gateway', 'validation-agent',
-            'xraygraph', 'flask-radiology', 'seeder'}
 
 
 def ensure(value, message):
@@ -91,7 +90,7 @@ class Decisions:
                                and records[name]['run_id'] == str(replacement['id']) for name in item['services']),
                        '대체 실행의 필수 서비스 게시 기록이 없습니다.')
             return True
-        return jobs.get('GitOps 배포 PR 생성·갱신', {}).get('conclusion') == 'success'
+        return jobs.get(GITOPS_PR_JOB_NAME, {}).get('conclusion') == 'success'
 
     def retired(self, pr):
         # PR 번호는 인수 대상의 식별자다. head_sha는 인수 시점의 감사 기록이며,

@@ -11,12 +11,13 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from promotion_config import APP_REPO, GITOPS_PR_JOB_NAME
 from promotion_decisions import Decisions, load_decisions
 
 PROFILES = {
-    'HappyGladDelightedJoy/bitcomputer-emr': {
+    APP_REPO: {
         'path': '.github/workflows/ci.yml', 'event': 'push', 'branch': 'main',
-        'job': 'GitOps 배포 PR 생성·갱신', 'gate': 'ci-gate'},
+        'job': GITOPS_PR_JOB_NAME, 'gate': 'ci-gate'},
 }
 RETRYABLE = {'failure', 'timed_out'}
 

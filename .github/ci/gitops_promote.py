@@ -12,9 +12,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from promotion_config import APP_REPO, PATHS
 from promotion_decisions import Decisions
 
-APP_REPO = 'HappyGladDelightedJoy/bitcomputer-emr'
 GITOPS_REPO = 'HappyGladDelightedJoy/bitcomputer-gitops'
 BRANCH = 'automation/emr-prod-images'
 VALUES_PATH = 'envs/prod/values.yaml'
@@ -24,17 +24,6 @@ MARKER = 'EMR-Prod-Promotion: v1'
 SHA = re.compile(r'[0-9a-f]{40}')
 TAG = re.compile(r'sha-([0-9a-f]{7})')
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
-PATHS = {
-    'spring-boot': [('apps', 'spring-boot', 'image', 'tag')],
-    'frontend': [('apps', 'frontend', 'image', 'tag')],
-    'prescription': [('apps', 'prescription-api', 'image', 'tag'),
-                     ('apps', 'certificate-api', 'image', 'tag')],
-    'llm-gateway': [('apps', 'llm-gateway', 'image', 'tag')],
-    'validation-agent': [('apps', 'validation-agent', 'image', 'tag')],
-    'xraygraph': [('apps', 'xraygraph', 'image', 'tag')],
-    'flask-radiology': [('apps', 'flask-radiology', 'image', 'tag')],
-    'seeder': [('seed', 'data', 'image', 'tag')],
-}
 
 
 def ensure(condition, message):

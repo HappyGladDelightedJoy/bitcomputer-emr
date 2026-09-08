@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 from pathlib import Path
 
+import promotion_config as config
 import gitops_job_recovery as recovery
 import gitops_promote as promotion
 from test_gitops_job_recovery import FakeActions
@@ -208,6 +209,32 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(inputs['permission-pull-requests'], 'write')
         self.assertFalse(any('${{ secrets.GITOPS_TOKEN }}' in str(step) for step in job['steps']))
         self.assertFalse(any('amazon-ecr-login' in step.get('uses', '') for step in job['steps']))
+
+    def test_workflow_job_name_matches_the_shared_constant(self):
+        # 잡 이름은 복구 워커가 실행 목록에서 이 잡을 찾는 열쇠다. ci.yml 에서만
+        # 바꾸면 워커가 잡을 못 찾고, 상수에서만 바꾸면 조회가 빗나간다.
+        import yaml
+        workflow = yaml.safe_load(Path(__file__).parents[1].joinpath('workflows/ci.yml').read_text(encoding='utf-8'))
+        self.assertEqual(workflow['jobs']['gitops-pr']['name'], config.GITOPS_PR_JOB_NAME)
+        self.assertEqual(recovery.PROFILES[config.APP_REPO]['job'], config.GITOPS_PR_JOB_NAME)
+
+    def test_python_version_is_fixed_before_the_first_python_step(self):
+        # setup-python 이 decision 뒤에 있거나 decision 결과를 조건으로 달면,
+        # status 가 러너 기본 python 으로 돌아 3.11 고정을 벗어난다.
+        import yaml
+        workflow = yaml.safe_load(Path(__file__).parents[1].joinpath('workflows/ci.yml').read_text(encoding='utf-8'))
+        steps = workflow['jobs']['gitops-pr']['steps']
+        setup = next(i for i, step in enumerate(steps) if step.get('uses', '').startswith('actions/setup-python@'))
+        first_python = next(i for i, step in enumerate(steps) if 'python ' in str(step.get('run', '')))
+        self.assertLess(setup, first_python)
+        self.assertNotIn('if', steps[setup])
+        self.assertEqual(steps[setup]['with']['python-version'], '3.11')
+
+    def test_service_paths_have_one_definition(self):
+        # 서비스 목록이 두 곳에 있으면 하나를 늘렸을 때 다른 쪽이 조용히 뒤진다.
+        self.assertIs(promotion.PATHS, config.PATHS)
+        self.assertEqual(config.SERVICES, frozenset(config.PATHS))
+        self.assertEqual(len({path for paths in config.PATHS.values() for path in paths}), 9)
 
     def test_abandoned_tag_in_existing_open_pr_is_removed_from_next_proposal(self):
         fixture = fixtures.SnapshotTests()
