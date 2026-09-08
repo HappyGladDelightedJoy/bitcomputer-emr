@@ -82,6 +82,11 @@ def receipt(service='frontend', sha=B, run='42', **overrides):
 
 
 class PromotionTests(unittest.TestCase):
+    def test_unregistered_service_image_tag_is_not_silently_ignored(self):
+        values = BASE.replace('apps:\n', 'apps:\n  new-service:\n    image: { tag: "sha-aaaaaaa" }\n', 1)
+        with self.assertRaisesRegex(ValueError, '등록'):
+            promotion.read_tags(values)
+
     def setUp(self):
         self.assertIsNotNone(promotion, 'GitOps 배포 PR 갱신 기능이 아직 구현되지 않았습니다.')
         self.history = LinearHistory()
@@ -539,6 +544,11 @@ class EndToEndPromotionTests(unittest.TestCase):
 
 
 class WorkflowBoundaryTests(unittest.TestCase):
+    def test_all_build_images_are_registered_for_promotion(self):
+        source = Path(__file__).parents[1].joinpath('workflows/ci.yml').read_text(encoding='utf-8')
+        all_images = json.loads(re.search(r"^\s*ALL='(\[.*\])'", source, re.M)[1])
+        self.assertEqual(set(all_images), set(promotion.PATHS))
+
     def setUp(self):
         import yaml
         self.workflow = yaml.safe_load(Path(__file__).parents[1].joinpath('workflows/ci.yml').read_text(encoding='utf-8'))

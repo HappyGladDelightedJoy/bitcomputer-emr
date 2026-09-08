@@ -65,21 +65,28 @@ def value_nodes(text):
     import yaml
     root = yaml.compose(text, Loader=yaml.SafeLoader)
     seen = set()
+    image_paths = set()
 
-    def check(node):
+    def check(node, path=()):
         ensure(id(node) not in seen, 'YAML alias는 자동 갱신에서 지원하지 않습니다.')
         seen.add(id(node))
         if isinstance(node, yaml.MappingNode):
             keys = [key.value for key, _ in node.value]
             ensure(len(keys) == len(set(keys)), 'YAML 중복 키가 있습니다.')
             ensure('<<' not in keys, 'YAML merge key는 자동 갱신에서 지원하지 않습니다.')
-            for _, child in node.value:
-                check(child)
+            for key, child in node.value:
+                child_path = path + (key.value,)
+                if key.value == 'image' and isinstance(child, yaml.MappingNode) and path[:1] in (('apps',), ('seed',)):
+                    image_paths.add(child_path + ('tag',))
+                check(child, child_path)
         elif isinstance(node, yaml.SequenceNode):
-            for child in node.value:
-                check(child)
+            for index, child in enumerate(node.value):
+                check(child, path + (str(index),))
 
     check(root)
+    expected = {path for paths in PATHS.values() for path in paths}
+    ensure(image_paths == expected, '이미지 태그 등록 목록과 values가 다릅니다: '
+           + ', '.join('.'.join(path) for path in sorted(image_paths ^ expected)))
     found = {}
     for service, paths in PATHS.items():
         found[service] = []
