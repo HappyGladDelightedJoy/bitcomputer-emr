@@ -1,6 +1,12 @@
 name: recover failed GitOps job
 
 on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: '운영 결정 반영 후 재개할 실패한 EMR main CI 실행 ID'
+        required: true
+        type: string
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -18,10 +24,12 @@ jobs:
   recover:
     name: 실패한 GitOps 제안 재처리
     if: >-
-      github.event.workflow_run.event == 'push'
-      && github.event.workflow_run.head_repository.full_name == github.repository
-      && github.event.workflow_run.run_attempt == 1
-      && contains(fromJSON('["failure", "timed_out"]'), github.event.workflow_run.conclusion)
+      github.ref == 'refs/heads/main'
+      && (github.event_name == 'workflow_dispatch'
+          || (github.event.workflow_run.event == 'push'
+              && github.event.workflow_run.head_repository.full_name == github.repository
+              && github.event.workflow_run.run_attempt == 1
+              && contains(fromJSON('["failure", "timed_out"]'), github.event.workflow_run.conclusion)))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:

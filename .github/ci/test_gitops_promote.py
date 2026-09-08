@@ -292,8 +292,9 @@ class GitHubWriteTests(unittest.TestCase):
             return {'object': {'sha': data['sha']}}
         if method == 'POST' and path == 'pulls':
             self.assertEqual(data['base'], 'main')
-            self.assertEqual(data['head'], promotion.BRANCH)
-            pr = dict(number=8, state='open', merged_at=None, body=data['body'], html_url='https://example.test/8')
+            self.assertTrue(promotion.managed_branch(data['head']))
+            pr = dict(number=8, state='open', merged_at=None, body=data['body'], html_url='https://example.test/8',
+                      head={'ref': data['head'], 'repo': {'full_name': promotion.GITOPS_REPO}})
             self.pulls.append(pr)
             return copy.deepcopy(pr)
         if method == 'PATCH' and path.startswith('pulls/'):
@@ -304,7 +305,8 @@ class GitHubWriteTests(unittest.TestCase):
 
     def pending(self):
         self.refs[promotion.BRANCH] = '3' * 40
-        pr = dict(number=7, state='open', merged_at=None, body=self.body, html_url='https://example.test/7')
+        pr = dict(number=7, state='open', merged_at=None, body=self.body, html_url='https://example.test/7',
+                  head={'ref': promotion.BRANCH, 'repo': {'full_name': promotion.GITOPS_REPO}})
         self.pulls.append(pr)
         self.state.update(head_sha='3' * 40, head_values=self.plan['values'], ancestor_values=BASE,
                           head_source=B, head_proposal_id=self.plan['proposal_id'], pr=copy.deepcopy(pr))
@@ -381,7 +383,8 @@ class SnapshotTests(unittest.TestCase):
         proposed = edit(BASE, 'frontend', 'sha-aaaaaaa', 'sha-bbbbbbb')
         source = C if branch == '5' * 40 else B
         head_proposal = head_proposal or (P2 if branch == '5' * 40 else P1)
-        self.pr = dict(number=7, state=pr_state, merged_at=merged_at, head={'sha': latest_pr_head},
+        self.pr = dict(number=7, state=pr_state, merged_at=merged_at,
+                       head={'sha': latest_pr_head, 'ref': promotion.BRANCH, 'repo': {'full_name': promotion.GITOPS_REPO}},
                        merge_commit_sha='6' * 40 if merged_at else None,
                        body=promotion.BODY_START + f'\n<!-- EMR-Proposal: {pr_proposal} -->\n<!-- EMR-Source: {B} -->\n'
                             + promotion.BODY_END, html_url='https://example.test/7')
@@ -406,6 +409,8 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(method, 'GET')
             if path.startswith('pulls?'):
                 return [copy.deepcopy(self.pr)] if ('state=all' in path or pr_state == 'open') else []
+            if path.startswith('git/ref/heads/') and path not in self.responses and missing:
+                return None
             return copy.deepcopy(self.responses[path])
         api.request = request
         return api

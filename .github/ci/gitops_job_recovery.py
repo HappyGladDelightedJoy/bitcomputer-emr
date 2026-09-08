@@ -11,14 +11,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from promotion_decisions import Decisions, load_decisions
 
 PROFILES = {
     'HappyGladDelightedJoy/bitcomputer-emr': {
         'path': '.github/workflows/ci.yml', 'event': 'push', 'branch': 'main',
         'job': 'GitOps 배포 PR 생성·갱신', 'gate': 'ci-gate'},
-    'HappyGladDelightedJoy/bitcomputer-gitops': {
-        'path': '.github/workflows/restore-closed-promotion.yml', 'event': 'pull_request_target',
-        'job': '거절한 PR 브랜치 태그 복원'},
 }
 RETRYABLE = {'failure', 'timed_out'}
 
@@ -43,6 +41,8 @@ def trusted(api, run):
 def eligible_job(api, run):
     if not trusted(api, run) or run.get('conclusion') == 'cancelled':
         return None
+    if getattr(api, 'decisions', Decisions()).stopped(run['id'], run['head_sha']):
+        return None
     jobs = api.jobs(run)
     if api.profile.get('gate') and jobs.get(api.profile['gate'], {}).get('conclusion') != 'success':
         return None
@@ -56,19 +56,40 @@ def eligible_job(api, run):
     return job
 
 
-def pending_before(api, current):
+def pending_before(api, current, records=None, scheduling=False):
     pending = []
-    for run in api.runs():
-        if (run['run_number'] < current['run_number'] and trusted(api, run)
-                and run.get('conclusion') != 'success' and eligible_job(api, run)):
+    decisions = getattr(api, 'decisions', Decisions())
+    candidates = {run['id']: run for run in api.runs()}
+    # 종료된 원본 잡이 성공한 no-op으로 바뀌어도 대체 검증 의무는 사라지지 않는다.
+    for run_id, decision in decisions.runs.items():
+        if decision['action'] == 'supersede':
+            candidates[run_id] = api.run(run_id)
+            ensure(trusted(api, candidates[run_id]), '대체 대상 원본이 EMR main CI가 아닙니다.')
+            decisions.stopped(run_id, candidates[run_id]['head_sha'])
+    replacing = {run_id for run_id, item in decisions.runs.items()
+                 if item.get('replacement_run_id') == current['id']}
+    # 대체 실행은 원본의 순서를 이어받는다. 중간 실행도 대체를 기다리므로
+    # 대체 실행이 그 중간 실행을 다시 기다리면 순환 대기가 된다.
+    cutoff = min([current['run_number']] + [candidates[run_id]['run_number'] for run_id in replacing])
+    for run in candidates.values():
+        if run['run_number'] >= current['run_number'] or not trusted(api, run):
+            continue
+        if run['run_number'] >= cutoff and run['id'] not in replacing:
+            continue
+        if decisions.resolved(api, run, current['id'], records, scheduling):
+            continue
+        if run.get('conclusion') == 'success' and run['id'] not in decisions.runs:
+            continue
+        # supersede가 아직 완료되지 않은 실행은 현재 잡 자체를 재실행하지 않아도 선행 장벽으로 남긴다.
+        if run['id'] in decisions.runs or eligible_job(api, run):
             pending.append(run)
     return sorted(pending, key=lambda item: item['run_number'])
 
 
-def ensure_no_pending(api, current_id):
+def ensure_no_pending(api, current_id, records=None):
     current = api.run(current_id)
     ensure(trusted(api, current) and api.profile.get('gate'), 'EMR main CI에서만 선행 제안을 확인합니다.')
-    pending = pending_before(api, current)
+    pending = pending_before(api, current, records)
     ensure(not pending, '이전 GitOps 제안이 미처리 상태입니다. 재처리 workflow가 선행 작업을 복구한 뒤 이 잡을 재실행합니다: '
            + ', '.join(str(run['id']) for run in pending))
 
@@ -107,7 +128,14 @@ def recover(api, target_id, max_retries=2, now=None, clock=time.monotonic, sleep
             wait_until_done(run_id, run['run_attempt'])
 
     if api.profile.get('gate'):
-        for prior in pending_before(api, target):
+        work = {}
+        for prior in pending_before(api, target, scheduling=True):
+            position = prior['run_number']
+            decision = getattr(api, 'decisions', Decisions()).runs.get(prior['id'])
+            if decision:
+                prior = api.run(decision['replacement_run_id'])
+            work.setdefault(prior['id'], (position, prior))
+        for _, prior in sorted(work.values(), key=lambda item: item[0]):
             repair(prior['id'])
     repair(target_id)
     return 'recovered'
@@ -117,6 +145,14 @@ class Actions:
     def __init__(self, repo, token):
         ensure(repo in PROFILES and bool(token), '지원하는 저장소와 GitHub 토큰이 필요합니다.')
         self.repo, self.token, self.profile = repo, token, PROFILES[repo]
+        self.decisions = Decisions()
+
+    def read_decisions(self):
+        self.decisions = load_decisions(self.request)
+        return self.decisions
+
+    def check_decisions(self):
+        self.decisions.ensure_current(load_decisions(self.request))
 
     def request(self, method, path):
         ensure(method == 'GET' or (method == 'POST' and re.fullmatch(r'actions/jobs/[1-9][0-9]*/rerun', path)),
@@ -174,6 +210,8 @@ class Actions:
         return found
 
     def rerun(self, run, job):
+        if self.decisions.revision:
+            self.check_decisions()
         latest = self.run(run['id'])
         current_job = eligible_job(self, latest)
         ensure(latest['status'] == 'completed' and latest['run_attempt'] == run['run_attempt']
@@ -184,25 +222,37 @@ class Actions:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['guard', 'recover'])
+    parser.add_argument('operation', choices=['status', 'recover'])
     args = parser.parse_args()
     repo = os.environ.get('GITHUB_REPOSITORY')
     event_name = os.environ.get('GITHUB_EVENT_NAME')
-    if args.operation == 'guard':
+    if args.operation == 'status':
         ensure(repo == 'HappyGladDelightedJoy/bitcomputer-emr' and event_name == 'push'
                and os.environ.get('GITHUB_REF') == 'refs/heads/main', 'EMR main push에서만 선행 제안을 확인합니다.')
         api = Actions(repo, os.environ.get('GITHUB_TOKEN', ''))
-        ensure_no_pending(api, int(os.environ['GITHUB_RUN_ID']))
+        api.read_decisions()
+        allowed = not api.decisions.stopped(int(os.environ['GITHUB_RUN_ID']), os.environ['GITHUB_SHA'])
+        with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+            output.write('allowed=' + str(allowed).lower() + '\n')
+        print('실행 계속' if allowed else '운영 결정으로 종료한 실행: 제안 생략')
         return
-    ensure(repo in PROFILES and event_name == 'workflow_run' and os.environ.get('GITHUB_REF') == 'refs/heads/main',
-           '기본 브랜치의 workflow 완료 이벤트에서만 재처리합니다.')
+    ensure(repo in PROFILES and event_name in ('workflow_run', 'workflow_dispatch')
+           and os.environ.get('GITHUB_REF') == 'refs/heads/main', '기본 브랜치의 완료/수동 이벤트에서만 재처리합니다.')
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
-    ensure(event.get('action') == 'completed' and (event.get('repository') or {}).get('full_name') == repo,
-           '다른 저장소 또는 완료되지 않은 실행입니다.')
-    if not initial_failure_event(event['workflow_run']):
-        print('재실행 완료 또는 실패하지 않은 이벤트: 추가 재처리 생략')
-        return
-    result = recover(Actions(repo, os.environ.get('GITHUB_TOKEN', '')), event['workflow_run']['id'])
+    ensure((event.get('repository') or {}).get('full_name') == repo, '다른 저장소의 이벤트입니다.')
+    if event_name == 'workflow_dispatch':
+        run_id = (event.get('inputs') or {}).get('run_id', '')
+        ensure(isinstance(run_id, str) and re.fullmatch(r'[1-9][0-9]*', run_id), '올바른 원본 CI 실행 ID가 필요합니다.')
+        target_id = int(run_id)
+    else:
+        ensure(event.get('action') == 'completed', '완료되지 않은 실행입니다.')
+        if not initial_failure_event(event['workflow_run']):
+            print('재실행 완료 또는 실패하지 않은 이벤트: 추가 재처리 생략')
+            return
+        target_id = event['workflow_run']['id']
+    api = Actions(repo, os.environ.get('GITHUB_TOKEN', ''))
+    api.read_decisions()
+    result = recover(api, target_id)
     print(result)
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:

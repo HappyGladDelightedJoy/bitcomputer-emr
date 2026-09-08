@@ -1,7 +1,10 @@
 """빌드·배포를 다시 실행하지 않고 실패한 GitOps 잡만 복구한다."""
 import copy
+import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -11,7 +14,6 @@ except ModuleNotFoundError:
     recovery = None
 
 EMR = 'HappyGladDelightedJoy/bitcomputer-emr'
-GITOPS = 'HappyGladDelightedJoy/bitcomputer-gitops'
 NOW = datetime(2026, 9, 8, tzinfo=timezone.utc)
 
 
@@ -166,12 +168,6 @@ class RecoveryTests(unittest.TestCase):
         self.api.add(3, result='success')
         self.assertEqual(self.recover(), 'ignored')
 
-    def test_restore_failure_uses_only_restore_job(self):
-        self.api = FakeActions(GITOPS)
-        self.api.add(3)
-        self.assertEqual(self.recover(), 'recovered')
-        self.assertEqual(self.api.posts, [(3, 301)])
-
     def test_retried_completion_events_do_not_start_another_retry_worker(self):
         for attempt in (2, 3, 4):
             self.assertFalse(recovery.initial_failure_event(dict(run_attempt=attempt, conclusion='failure')))
@@ -251,7 +247,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
         import yaml
         self.root = Path(__file__).parents[1]
         self.worker = yaml.safe_load((self.root / 'workflows/gitops-job-recovery.yml').read_text(encoding='utf-8'))
-        self.repo = EMR if (self.root / 'ci/gitops_promote.py').exists() else GITOPS
+        self.repo = EMR
         self.profile = recovery.PROFILES[self.repo]
         self.original = yaml.safe_load((self.root.parent / self.profile['path']).read_text(encoding='utf-8'))
 
@@ -281,14 +277,41 @@ class WorkflowBoundaryTests(unittest.TestCase):
             self.assertNotEqual(group, job.get('concurrency', {}).get('group'))
 
     def test_guard_precedes_gitops_or_aws_access_when_promoting(self):
-        if self.repo != EMR:
-            self.skipTest('EMR 전용 선행 제안 확인')
         job = self.original['jobs']['gitops-pr']
-        guard = next(i for i, step in enumerate(job['steps']) if 'gitops_job_recovery.py guard' in step.get('run', ''))
+        guard = next(i for i, step in enumerate(job['steps']) if 'gitops_job_recovery.py status' in step.get('run', ''))
         for i, step in enumerate(job['steps']):
             if 'aws-actions/' in step.get('uses', '') or 'GITOPS_TOKEN' in step.get('env', {}):
                 self.assertLess(guard, i)
         self.assertEqual(job['permissions']['actions'], 'read')
+
+    def test_manual_recovery_is_main_only_and_does_not_interpolate_input_in_shell(self):
+        self.assertEqual(self.worker[True]['workflow_dispatch']['inputs']['run_id']['type'], 'string')
+        job = self.worker['jobs']['recover']
+        self.assertIn("github.ref == 'refs/heads/main'", job['if'])
+        self.assertNotIn('${{ inputs.', job['steps'][-1]['run'])
+
+
+class ManualRecoveryTests(unittest.TestCase):
+    def invoke(self, *, repo=EMR, ref='refs/heads/main', run_id='3'):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'event.json'
+            path.write_text(json.dumps({'repository': {'full_name': repo}, 'inputs': {'run_id': run_id}}))
+            env = dict(GITHUB_REPOSITORY=repo, GITHUB_REF=ref, GITHUB_EVENT_NAME='workflow_dispatch',
+                       GITHUB_EVENT_PATH=str(path), GITHUB_TOKEN='test')
+            with patch.dict(os.environ, env, clear=True), patch('sys.argv', ['recovery', 'recover']), \
+                    patch.object(recovery, 'Actions') as actions, patch.object(recovery, 'recover') as recover:
+                recovery.main()
+                actions.return_value.read_decisions.assert_called_once()
+                return recover.call_args
+
+    def test_reviewed_decision_can_resume_specific_run_without_new_build(self):
+        self.assertEqual(self.invoke().args[1], 3)
+
+    def test_manual_recovery_rejects_feature_fork_and_invalid_run_id(self):
+        for kwargs in ({'ref': 'refs/heads/feature'}, {'repo': 'fork/emr'},
+                       {'run_id': '3; echo unexpected'}, {'run_id': '-1'}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.invoke(**kwargs)
 
 
 if __name__ == '__main__':

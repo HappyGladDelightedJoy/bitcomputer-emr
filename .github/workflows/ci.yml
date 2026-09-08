@@ -122,6 +122,8 @@ jobs:
       - run: python -m pip install PyYAML==6.0.2
       - name: 미병합·재실행·동시 변경 검증 (외부 쓰기 없음)
         run: python -m unittest discover -s .github/ci -p 'test_*.py' -v
+      - name: 운영 결정 파일 형식 검증
+        run: python .github/ci/promotion_decisions.py .github/gitops/promotion-decisions.json
 
   secrets:
     name: gitleaks
@@ -669,6 +671,8 @@ jobs:
 
   gitops-pr:
     name: GitOps 배포 PR 생성·갱신
+    # Settings의 이 environment에는 main 브랜치만 허용하고 App key를 보관한다.
+    environment: gitops-prod
     needs: [changes, build-push, ci-gate]
     if: >-
       always()
@@ -694,37 +698,63 @@ jobs:
           # sha-<7> 해석과 이전/새 커밋의 조상 관계를 확인한다.
           fetch-depth: 0
           persist-credentials: false
-      - name: 이전 미처리 배포 제안 확인
+      - name: 운영 결정으로 종료한 실행 확인
+        id: decision
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python .github/ci/gitops_job_recovery.py guard
+        run: python .github/ci/gitops_job_recovery.py status
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        if: steps.decision.outputs.allowed == 'true'
         with:
           python-version: '3.11'
       - run: python -m pip install PyYAML==6.0.2
+        if: steps.decision.outputs.allowed == 'true'
       - name: GitOps 인증 설정 확인
+        if: steps.decision.outputs.allowed == 'true'
         env:
-          GITOPS_TOKEN: ${{ secrets.GITOPS_TOKEN }}
+          APP_CLIENT_ID: ${{ vars.GITOPS_APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
         run: |
-          if [ -z "$GITOPS_TOKEN" ]; then
-            echo "::error::GITOPS_TOKEN이 없습니다. GitOps 저장소 Contents/Pull requests 쓰기 권한이 필요합니다."
+          if [ -z "$APP_CLIENT_ID" ] || [ -z "$APP_PRIVATE_KEY" ]; then
+            echo "::error::gitops-prod environment에 GitHub App client ID와 private key를 설정하세요."
             exit 1
           fi
+      - name: GitOps 저장소 전용 단기 토큰 발급
+        if: steps.decision.outputs.allowed == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
+        with:
+          client-id: ${{ vars.GITOPS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
+          owner: HappyGladDelightedJoy
+          repositories: bitcomputer-gitops
+          permission-contents: write
+          permission-pull-requests: write
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        if: steps.decision.outputs.allowed == 'true'
         with:
           pattern: published-*-${{ github.run_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/published
       - name: 게시 이미지 재확인용 AWS 자격 (기존 앱 역할)
+        if: steps.decision.outputs.allowed == 'true'
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a  # v4
         with:
           role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
       - id: ecr
-        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd  # v2
+        name: ECR 주소 확인
+        if: steps.decision.outputs.allowed == 'true'
+        run: |
+          set -euo pipefail
+          account=$(aws sts get-caller-identity --query Account --output text)
+          [[ "$account" =~ ^[0-9]{12}$ ]] || { echo '::error::AWS 계정 ID 확인 실패'; exit 1; }
+          echo "registry=${account}.dkr.ecr.${AWS_REGION}.amazonaws.com" >> "$GITHUB_OUTPUT"
       - name: 게시 검증 후 수동 병합용 PR 생성·누적 갱신
+        if: steps.decision.outputs.allowed == 'true'
         env:
-          GITOPS_TOKEN: ${{ secrets.GITOPS_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITOPS_TOKEN: ${{ steps.app-token.outputs.token }}
           CI_GATE_RESULT: ${{ needs.ci-gate.result }}
           EXPECTED_SERVICES: ${{ needs.changes.outputs.services }}
           ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
