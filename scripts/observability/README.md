@@ -6,7 +6,7 @@ job(`validation_job`)과 진단서 job(`certificate_job`)의 상태를 메트릭
 
 | 파일 | 누가 쓰나 | 언제 |
 |---|---|---|
-| `create-reader.sql` | 운영자(RDS 마스터 사용자) | 처음 한 번, 그리고 비밀번호를 바꿀 때 |
+| `create-reader.sql` | 운영자(RDS 마스터 사용자) | 처음 한 번, 그리고 뷰를 바꿀 때(비밀번호 교체는 3절) |
 | `validate-queries.sql` | gitops 수집기 설정의 원본, 운영자 검증 | 쿼리를 바꿀 때마다 |
 
 ## 1. 계약
@@ -112,9 +112,85 @@ MYSQL_PWD="$(secret emr-platform/prod/observability-db password)" \
 
 ## 3. 비밀번호를 바꿀 때
 
-2.1 → 2.3 을 그대로 다시 돌린 뒤 클러스터 수집기를 재시작한다. ExternalSecret 은
-Secret 값만 갱신하고, 떠 있는 파드의 환경변수는 바뀌지 않는다. 시크릿을 바꾼
-순간부터 재시작까지는 수집이 인증 실패로 비는 것이 정상이다.
+**곧바로 재시작하지 않는다.** 값이 파드까지 가는 길이 두 번 늦는다.
+
+- gitops ExternalSecret `otel-db-reader` 는 `refreshInterval: 1h` 라, Secrets Manager 를
+  바꿔도 쿠버네티스 Secret 은 다음 주기까지 옛 값이다.
+- 수집기는 그 Secret 을 환경변수로 받아 파드가 뜰 때 한 번만 읽는다.
+
+Secret 이 갱신되기 전에 재시작하면 새 파드가 옛 비밀번호로 뜨고, 그 뒤 Secret 이 바뀌어도
+다음 재시작까지 수집이 계속 빈다. 그래서 강제 동기화 → 확인 → 재시작 → 수집 확인 순서로
+가고, 그동안 수집이 끊기지 않게 MySQL 이중 비밀번호로 옛 값을 살려 둔다.
+
+**`create-reader.sql` 을 다시 돌리지 않는다.** 그 파일의 `ALTER USER` 는 옛 비밀번호를
+그 자리에서 무효로 만들어, 떠 있는 수집기가 재시작 전에 끊긴다.
+
+### 3.1 새 비밀번호를 걸고 옛 비밀번호를 남긴다
+
+2.1 대로 새 값을 `emr-platform/prod/observability-db` 에 넣는다. 2.2 로 터널을 열고,
+2.3 과 같은 터미널(`secret`·`RDS_SECRET_ARN`)에서 실행한다.
+
+```bash
+{ printf "SET @reader_password = '%s';\n" "$(secret emr-platform/prod/observability-db password)"
+  cat <<'SQL'
+-- 비었거나 32자보다 짧으면 준비된 문장이 문법 오류로 끝난다.
+SET @stmt = IF(CHAR_LENGTH(@reader_password) >= 32,
+  CONCAT('ALTER USER ''otel_job_reader''@''%'' IDENTIFIED BY ', QUOTE(@reader_password),
+    ' RETAIN CURRENT PASSWORD'),
+  'reader_password_is_not_set_or_shorter_than_32_chars');
+PREPARE stmt FROM @stmt;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+SET @reader_password = NULL, @stmt = NULL;
+SQL
+} | MYSQL_PWD="$(secret "$RDS_SECRET_ARN" password)" mysql -h 127.0.0.1 -P 13306 -u emr_admin \
+    --ssl-mode=VERIFY_CA --ssl-ca=global-bundle.pem bitcomputer
+```
+
+2.4 를 돌려 새 비밀번호로 16행이 나오는지 본다.
+
+### 3.2 ExternalSecret 을 강제로 동기화한다
+
+값은 화면에 찍지 않고 지문만 비교한다.
+
+```bash
+kubectl -n observability get secret otel-db-reader -o jsonpath='{.data.OTEL_DB_PASSWORD}' | sha256sum
+kubectl -n observability annotate externalsecret otel-db-reader force-sync=$(date +%s) --overwrite
+kubectl -n observability get externalsecret otel-db-reader \
+  -o jsonpath='{.status.refreshTime}{"  "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}'
+kubectl -n observability get secret otel-db-reader -o jsonpath='{.data.OTEL_DB_PASSWORD}' | sha256sum
+```
+
+- `refreshTime` 이 annotate 한 시각 뒤이고 `Ready` 가 `True` 여야 한다. 아니면 몇 초 뒤
+  다시 본다.
+- 두 지문이 달라야 한다. **같으면 재시작하지 않는다** - 새 파드도 옛 값을 받는다.
+
+### 3.3 수집기를 재시작하고 수집을 확인한다
+
+```bash
+kubectl -n observability rollout restart deploy/otel-cluster
+kubectl -n observability rollout status deploy/otel-cluster --timeout=5m
+# 수집 주기(60초)를 두어 번 넘긴 뒤
+kubectl -n observability logs deploy/otel-cluster --since=3m | grep sql_query
+```
+
+- 로그에 `sql_query` 오류(`Error 1045` 등)가 없어야 한다.
+- Datadog 에서 `emr.async_job.count` 가 재시작 뒤 시각에도 들어와야 한다.
+
+실패하면 3.4 로 가지 않는다. 옛 비밀번호가 아직 통하므로, 원인을 보는 동안에는 Secrets
+Manager 를 이전 값으로 되돌리고 3.2 → 3.3 을 다시 밟으면 수집이 돌아온다.
+
+### 3.4 옛 비밀번호를 버린다
+
+터널이 닫혔으면 2.2 로 다시 연다.
+
+```bash
+MYSQL_PWD="$(secret "$RDS_SECRET_ARN" password)" mysql -h 127.0.0.1 -P 13306 -u emr_admin \
+  --ssl-mode=VERIFY_CA --ssl-ca=global-bundle.pem \
+  -e "ALTER USER 'otel_job_reader'@'%' DISCARD OLD PASSWORD"
+```
+
+이 단계를 빼먹으면 옛 비밀번호가 계속 통한다. 값이 새서 바꾸는 경우라면 미루지 않는다.
 
 ## 4. 쿼리나 엔티티를 바꿀 때
 
