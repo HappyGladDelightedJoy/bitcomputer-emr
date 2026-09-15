@@ -7,6 +7,10 @@ import com.example.bitcomputer.service.AuditService;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import org.junit.jupiter.api.Test;
@@ -28,6 +32,8 @@ import static com.example.bitcomputer.observability.AuditEventCapture.kv;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class AuditEventsTest {
+
+    private static final String UUID_PATTERN = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
     @Test
     void deniedIsWarnGrantedIsInfoWithSixKeys() {
@@ -57,17 +63,69 @@ class AuditEventsTest {
     }
 
     @Test
-    void correlationIdIsTheTraceIdInsideASpan() {
+    void correlationIdIsNotTheTraceIdInsideASpan() {
         try (AuditEventCapture capture = new AuditEventCapture();
              Scope s = Context.root().with(new RecordingSpan()).makeCurrent()) {
             AuditEvents.audit("LOGIN", AuditService.DENIED, "INVALID_CREDENTIALS", "ANONYMOUS");
 
-            assertThat(kv(capture.events().get(0), "correlation_id")).isEqualTo(RecordingSpan.TRACE_ID);
+            assertThat(kv(capture.events().get(0), "correlation_id"))
+                    .isNotEqualTo(RecordingSpan.TRACE_ID)
+                    .matches(UUID_PATTERN);
+        }
+    }
+
+    /**
+     * 클라이언트가 traceparent 를 보내면 에이전트가 그 값을 원격 부모로 둔다. 값을 골라 보내도
+     * correlation_id 는 서버가 요청마다 만든 UUID 그대로여야 한다. 샘플 플래그 00 도 같다.
+     */
+    @Test
+    void inboundTraceparentDoesNotChangeTheCorrelationId() {
+        String chosenTraceId = "11111111111111111111111111111111";
+        Span remoteParent = Span.wrap(SpanContext.createFromRemoteParent(
+                chosenTraceId, "2222222222222222", TraceFlags.getDefault(), TraceState.getDefault()));
+        try (AuditEventCapture capture = new AuditEventCapture()) {
+            RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+            try {
+                AuditEvents.audit("PATIENT_VIEW", AuditService.DENIED, "HTTP_404", "DOCTOR");
+                try (Scope s = Context.root().with(remoteParent).makeCurrent()) {
+                    AuditEvents.audit("LOGIN", AuditService.DENIED, "INVALID_CREDENTIALS", "ANONYMOUS");
+                }
+                try (Scope s = Context.root().with(new RecordingSpan()).makeCurrent()) {
+                    AuditEvents.linkDenied("HISTORY_DIAGNOSES_SET", "HISTORY_NOT_FOUND");
+                }
+            } finally {
+                RequestContextHolder.resetRequestAttributes();
+            }
+            List<String> ids = capture.events().stream().map(event -> kv(event, "correlation_id")).toList();
+            assertThat(ids).hasSize(3).containsOnly(ids.get(0));
+            assertThat(ids.get(0))
+                    .matches(UUID_PATTERN)
+                    .isNotEqualTo(chosenTraceId)
+                    .isNotEqualTo(RecordingSpan.TRACE_ID);
         }
     }
 
     @Test
-    void withoutATraceEventsOfOneRequestShareACorrelationId() {
+    void differentRequestsWithTheSameTraceparentGetDifferentCorrelationIds() {
+        Span remoteParent = Span.wrap(SpanContext.createFromRemoteParent(
+                RecordingSpan.TRACE_ID, "2222222222222222", TraceFlags.getSampled(), TraceState.getDefault()));
+        try (AuditEventCapture capture = new AuditEventCapture();
+             Scope s = Context.root().with(remoteParent).makeCurrent()) {
+            for (int i = 0; i < 2; i++) {
+                RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+                try {
+                    AuditEvents.audit("LOGIN", AuditService.DENIED, "INVALID_CREDENTIALS", "ANONYMOUS");
+                } finally {
+                    RequestContextHolder.resetRequestAttributes();
+                }
+            }
+            List<ILoggingEvent> events = capture.events();
+            assertThat(kv(events.get(0), "correlation_id")).isNotEqualTo(kv(events.get(1), "correlation_id"));
+        }
+    }
+
+    @Test
+    void eventsOfOneRequestShareACorrelationId() {
         try (AuditEventCapture capture = new AuditEventCapture()) {
             RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
             try {
@@ -82,7 +140,7 @@ class AuditEventsTest {
     }
 
     @Test
-    void withoutATraceOrRequestEveryEventGetsItsOwnCorrelationId() {
+    void withoutARequestEveryEventGetsItsOwnCorrelationId() {
         try (AuditEventCapture capture = new AuditEventCapture()) {
             AuditEvents.audit("LOGIN", AuditService.DENIED, "INVALID_CREDENTIALS", "ANONYMOUS");
             AuditEvents.audit("LOGIN", AuditService.DENIED, "INVALID_CREDENTIALS", "ANONYMOUS");
@@ -123,6 +181,7 @@ class AuditEventsTest {
     /**
      * 배포가 켜는 logstash 형식에서 키가 최상위에 한 번씩만 나가는지 본다.
      * MDC 의 trace_id 와 이벤트 키가 겹치면 STRICT_DUPLICATE_DETECTION 이 파싱을 실패시킨다.
+     * 스팬과는 MDC 의 trace_id 로 잇고, correlation_id 는 그와 따로 서버가 만든 값이다.
      */
     @Test
     void logstashJsonHasTopLevelKeysWithoutDuplicates() throws Exception {
@@ -160,7 +219,9 @@ class AuditEventsTest {
         assertThat(node.get("action").asText()).isEqualTo("LOGIN");
         assertThat(node.get("outcome").asText()).isEqualTo("DENIED");
         assertThat(node.get("reason_code").asText()).isEqualTo("INVALID_CREDENTIALS");
-        assertThat(node.get("correlation_id").asText()).isEqualTo(RecordingSpan.TRACE_ID);
+        assertThat(node.get("correlation_id").asText())
+                .isNotEqualTo(RecordingSpan.TRACE_ID)
+                .matches(UUID_PATTERN);
         assertThat(node.get("actor_role").asText()).isEqualTo("ANONYMOUS");
     }
 

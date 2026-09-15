@@ -347,6 +347,8 @@ docker logs <컨테이너이름> --tail 30
 
 감사 이벤트는 `logger_name=emr.audit` 줄로 나가고, `event_type` 이 `audit` 또는 `link_validation` 이다. JSON 로 켜 두면 이 두 키로 걸러 볼 수 있다.
 
+감사 이벤트의 `correlation_id` 는 `trace_id` 가 아니다. 서버가 요청마다 만든 UUID 라서 한 요청의 감사 이벤트끼리만 묶인다. 클라이언트가 보낸 `traceparent` 가 트레이스의 부모가 되므로, 그 값으로 감사 기록을 묶지 않으려고 둘을 나눴다. 트레이스와는 같은 줄의 `trace_id` 로 잇는다.
+
 이미지에 든 에이전트 버전 확인:
 
 ```bash

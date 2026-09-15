@@ -1,8 +1,6 @@
 package com.example.bitcomputer.observability;
 
 import com.example.bitcomputer.service.AuditService;
-import io.opentelemetry.api.trace.Span;
-import io.opentelemetry.api.trace.SpanContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.spi.LoggingEventBuilder;
@@ -63,14 +61,14 @@ public final class AuditEvents {
     }
 
     /**
-     * 트레이스가 있으면 trace_id 로 스팬과 잇는다. 에이전트가 없으면 같은 요청 안의 이벤트끼리만
-     * 묶이도록 요청 속성에 UUID 를 하나 두고, 요청 밖(소비자·스케줄러)이면 이벤트마다 새로 만든다.
+     * 서버가 만든 UUID 만 쓴다. 같은 요청 안의 이벤트는 요청 속성에 둔 UUID 하나로 묶고,
+     * 요청 밖(소비자·스케줄러)이면 이벤트마다 새로 만든다.
+     *
+     * <p>trace_id 를 쓰지 않는다. 에이전트는 클라이언트가 보낸 traceparent 를 그대로 부모로 삼아서,
+     * 외부에서 고른 값이 correlation_id 가 되면 여러 요청이 한 값으로 묶이거나 남의 트레이스에 섞인다.
+     * 스팬과는 MDC 가 로그 최상위 키로 넣는 trace_id 로 잇는다.
      */
     static String correlationId() {
-        SpanContext spanContext = Span.current().getSpanContext();
-        if (spanContext.isValid()) {
-            return spanContext.getTraceId();
-        }
         RequestAttributes attributes = RequestContextHolder.getRequestAttributes();
         if (attributes == null) {
             return UUID.randomUUID().toString();
