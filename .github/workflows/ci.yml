@@ -63,6 +63,7 @@ jobs:
             compose:
               - 'infra/**'
               - 'tests/e2e/**'
+              - 'scripts/observability/**'
             spring-boot:      ['apps/api/**']
             frontend:         ['apps/web/**']
             prescription:     ['services/prescription/**']
@@ -310,6 +311,31 @@ jobs:
         run: |
           pip install pytest httpx
           python -m pytest tests/e2e -q
+      - name: 수집 계정과 job 상태 쿼리
+        working-directory: infra
+        # scripts/observability 의 뷰가 실제 엔티티 컬럼과 맞는지, 그리고 "job 시각은
+        # Asia/Seoul 벽시계" 전제(뷰가 9시간을 뺀다)가 맞는지 Spring 이 방금 쓴 행으로
+        # 본다. validation-agent 를 띄우지 않으므로 e2e 가 만든 검증 job 은 PENDING 이다.
+        run: |
+          set -euo pipefail
+          reader_pw=$(openssl rand -hex 32)
+          { printf "SET @reader_password = '%s';\n" "$reader_pw"; cat ../scripts/observability/create-reader.sql; } \
+            | docker compose --env-file .env exec -T mysql \
+                sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --default-character-set=utf8mb4 bitcomputer'
+          reader() {
+            docker compose --env-file .env exec -T -e MYSQL_PWD="$reader_pw" mysql \
+              mysql -h 127.0.0.1 -u otel_job_reader --ssl-mode=REQUIRED -N -B emr_observability "$@"
+          }
+          out=$(reader < ../scripts/observability/validate-queries.sql)
+          echo "$out"
+          test "$(printf '%s\n' "$out" | wc -l)" -eq 16
+          if printf '%s\n' "$out" | grep -q NULL; then echo "NULL 이 섞였다"; exit 1; fi
+          age=$(reader -e "SELECT TIMESTAMPDIFF(SECOND, MAX(created_at_utc), UTC_TIMESTAMP()) FROM validation_job_state")
+          echo "가장 최근 검증 job 나이: ${age}s"
+          test "$age" -ge 0
+          test "$age" -lt 3600
+          if reader --ssl-mode=DISABLED -e 'SELECT 1' 2>/dev/null; then echo "평문 접속이 열려 있다"; exit 1; fi
+          if reader -e 'SELECT patient_id FROM bitcomputer.validation_job LIMIT 1' 2>/dev/null; then echo "원본 테이블이 읽힌다"; exit 1; fi
       - name: dump logs on failure
         if: failure()
         working-directory: infra
