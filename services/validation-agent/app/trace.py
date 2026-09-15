@@ -12,6 +12,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+# opentelemetry.trace 는 import 하지 않는다. 이 파일의 인자 이름 `trace` 와 겹친다.
+from .observability import add_current_span_event
+
 # 고정 파이프라인의 단계 수. `thought` 가 이 숫자를 그대로 쓴다 — "3/6" 은
 # 읽는 사람에게 이 스텝이 선택의 결과가 아니라 정해진 순서의 한 칸임을 알려준다.
 PIPELINE_STEPS = 6
@@ -52,6 +55,14 @@ def trace_step(
         "actionInput": action_input,
         "observation": observation,
         "source": source,
+    })
+    # 스팬 이벤트에는 단계 이름·상태·출처만 싣는다. actionInput·observation 은 증상·처방을
+    # 담으므로 싣지 않는다.
+    status = observation.get("status") if isinstance(observation, dict) else None
+    add_current_span_event("validation.step", {
+        "emr.job.stage": action,
+        "validation.step.status": str(status or "UNKNOWN"),
+        "validation.step.source": source,
     })
 
 
