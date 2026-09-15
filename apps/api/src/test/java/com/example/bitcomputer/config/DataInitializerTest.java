@@ -17,6 +17,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
@@ -64,6 +65,8 @@ class DataInitializerTest {
         assertEquals("WARN", event.getLevel().toString());
         assertTrue(event.getFormattedMessage().contains("super"));
         assertTrue(event.getFormattedMessage().contains("비밀번호를 변경"));
+        // 기본 비밀번호 리터럴이 로그로 새지 않아야 한다.
+        assertFalse(event.getFormattedMessage().contains("1234"));
     }
 
     @Test

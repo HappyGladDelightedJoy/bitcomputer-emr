@@ -1,5 +1,6 @@
 package com.example.bitcomputer.config;
 
+import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
@@ -11,6 +12,9 @@ import java.nio.file.Paths;
 
 @Configuration
 public class WebMvcConfig implements WebMvcConfigurer {
+
+    // System.out/err 직접 출력은 JSON 로그 형식을 깨므로 로거로 남긴다.
+    private static final org.slf4j.Logger log = LoggerFactory.getLogger(WebMvcConfig.class);
 
     private final AuditInterceptor auditInterceptor;
 
@@ -49,7 +53,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
         }
         
         if (bitComputerPath == null || !Files.exists(bitComputerPath)) {
-            System.err.println("경고: BitComputer 폴더를 찾을 수 없습니다. 현재 경로: " + currentPath);
+            log.warn("BitComputer 폴더를 찾을 수 없습니다. 현재 경로: {}", currentPath);
             return;
         }
         
@@ -66,10 +70,10 @@ public class WebMvcConfig implements WebMvcConfigurer {
         Path imagesPath = bitComputerPath.resolve("images");
         String imagesPathStr = imagesPath.toAbsolutePath().toString().replace("\\", "/");
         
-        System.out.println("[DEBUG] 정적 리소스 경로 설정:");
-        System.out.println("  - Back-End/images: " + backEndImagesPathStr + " (존재: " + Files.exists(backEndImagesPath) + ")");
-        System.out.println("  - Back-End/BitComputer/images: " + backEndBitComputerImagesPathStr + " (존재: " + Files.exists(backEndBitComputerImagesPath) + ")");
-        System.out.println("  - BitComputer/images: " + imagesPathStr + " (존재: " + Files.exists(imagesPath) + ")");
+        log.debug("정적 리소스 경로 설정:");
+        log.debug("  - Back-End/images: {} (존재: {})", backEndImagesPathStr, Files.exists(backEndImagesPath));
+        log.debug("  - Back-End/BitComputer/images: {} (존재: {})", backEndBitComputerImagesPathStr, Files.exists(backEndBitComputerImagesPath));
+        log.debug("  - BitComputer/images: {} (존재: {})", imagesPathStr, Files.exists(imagesPath));
         
         // 정적 리소스 핸들러 등록 (여러 경로를 순서대로 확인)
         registry.addResourceHandler("/images/**")

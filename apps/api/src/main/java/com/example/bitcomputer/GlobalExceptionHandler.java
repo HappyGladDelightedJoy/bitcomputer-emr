@@ -54,10 +54,16 @@ public class GlobalExceptionHandler {
     // DataIntegrityViolationException(제약 조건 위반 등)도 RuntimeException 의 하위
     // 타입이다 — 이 핸들러가 없으면 handleRuntimeException 이 잡아 원본 SQL 문,
     // 테이블/컬럼/제약조건 이름이 그대로 응답 본문에 실려 나간다(정보 노출).
-    // 전체 예외는 서버 로그에만 남기고, 클라이언트에는 안전한 일반 메시지만 준다.
+    // 클라이언트에는 안전한 일반 메시지만 준다.
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<String> handleDataIntegrityViolation(DataIntegrityViolationException ex) {
-        log.error("데이터 무결성 제약 위반", ex);
+        // MySQL 중복 키 메시지에 값(주민번호)이 담긴다. 서버 로그에도 SQL 상태 코드만 남긴다.
+        Throwable cause = ex.getMostSpecificCause();
+        if (cause instanceof java.sql.SQLException sql) {
+            log.error("데이터 무결성 제약 위반 - sqlState={}, errorCode={}", sql.getSQLState(), sql.getErrorCode());
+        } else {
+            log.error("데이터 무결성 제약 위반 - {}", cause.getClass().getSimpleName());
+        }
         return ResponseEntity.status(HttpStatus.CONFLICT).body(GENERIC_ERROR_MESSAGE);
     }
 
@@ -68,7 +74,8 @@ public class GlobalExceptionHandler {
     // Jackson 파서의 내부 위치 정보까지 담고 있어 그대로 노출하지 않는다.
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<String> handleHttpMessageNotReadable(HttpMessageNotReadableException ex) {
-        log.warn("요청 본문을 읽을 수 없음", ex);
+        // Jackson 예외 메시지에 요청 본문 조각(환자 값)이 실리므로 원인 타입만 남긴다.
+        log.warn("요청 본문을 읽을 수 없음 - {}", ex.getMostSpecificCause().getClass().getSimpleName());
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("요청 본문을 읽을 수 없습니다.");
     }
 

@@ -98,7 +98,8 @@ public class ValidationEventProcessor {
             return objectMapper.readValue(payloadJson, new TypeReference<>() {
             });
         } catch (JsonProcessingException e) {
-            log.warn("검증 이벤트 payload 파싱 실패 - raw={}", payloadJson, e);
+            // payload 원문과 Jackson 예외 메시지(원문 조각 포함)에 임상 값이 담길 수 있어 길이와 타입만 남긴다.
+            log.warn("검증 이벤트 payload 파싱 실패 - length={}, error={}", payloadJson.length(), e.getClass().getSimpleName());
             return Map.of("raw", payloadJson);
         }
     }

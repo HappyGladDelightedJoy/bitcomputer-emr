@@ -124,10 +124,11 @@ public class DataInitializer {
         }
         if (existing.getPassword() != null
                 && passwordEncoder.matches(LEGACY_DEFAULT_SUPERUSER_PASSWORD, existing.getPassword())) {
-            log.warn("보안 경고: '{}' 계정이 기본 비밀번호('{}')를 그대로 사용 중입니다. "
+            // 비밀번호 리터럴은 로그 수집기로 그대로 나가므로 싣지 않는다.
+            log.warn("보안 경고: '{}' 계정이 예전 시더의 기본 비밀번호를 그대로 사용 중입니다. "
                             + "SUPER_USER 권한으로 모든 환자 데이터·역할 배정에 접근할 수 있는 상태이니, "
                             + "즉시 비밀번호를 변경하거나 해당 계정을 삭제하세요.",
-                    LEGACY_DEFAULT_SUPERUSER_USERNAME, LEGACY_DEFAULT_SUPERUSER_PASSWORD);
+                    LEGACY_DEFAULT_SUPERUSER_USERNAME);
         }
     }
 }
