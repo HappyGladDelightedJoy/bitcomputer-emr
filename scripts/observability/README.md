@@ -151,19 +151,23 @@ SQL
 
 ### 3.2 ExternalSecret 을 강제로 동기화한다
 
-값은 화면에 찍지 않고 지문만 비교한다.
+3.1 과 같은 터미널(`secret`)에서 실행한다. 값은 화면에 찍지 않고 지문만 비교한다.
 
 ```bash
-kubectl -n observability get secret otel-db-reader -o jsonpath='{.data.OTEL_DB_PASSWORD}' | sha256sum
 kubectl -n observability annotate externalsecret otel-db-reader force-sync=$(date +%s) --overwrite
 kubectl -n observability get externalsecret otel-db-reader \
   -o jsonpath='{.status.refreshTime}{"  "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}'
-kubectl -n observability get secret otel-db-reader -o jsonpath='{.data.OTEL_DB_PASSWORD}' | sha256sum
+# 쿠버네티스 Secret 의 값과 Secrets Manager 의 값
+kubectl -n observability get secret otel-db-reader -o jsonpath='{.data.OTEL_DB_PASSWORD}' | base64 -d | sha256sum
+printf '%s' "$(secret emr-platform/prod/observability-db password)" | sha256sum
 ```
 
 - `refreshTime` 이 annotate 한 시각 뒤이고 `Ready` 가 `True` 여야 한다. 아니면 몇 초 뒤
   다시 본다.
-- 두 지문이 달라야 한다. **같으면 재시작하지 않는다** - 새 파드도 옛 값을 받는다.
+- 두 지문이 같아야 한다. **다르면 재시작하지 않는다** - 새 파드도 옛 값을 받는다. 몇 초 뒤
+  다시 보고, 그래도 다르면 ExternalSecret 의 `Ready` 조건 메시지부터 본다.
+- "Secret 이 바뀌었나" 로 판정하지 않는다. 3.1 을 하는 사이 ESO 주기 갱신이 먼저 돌았으면
+  바뀐 것이 안 보여도 Secret 은 이미 새 값이다.
 
 ### 3.3 수집기를 재시작하고 수집을 확인한다
 
