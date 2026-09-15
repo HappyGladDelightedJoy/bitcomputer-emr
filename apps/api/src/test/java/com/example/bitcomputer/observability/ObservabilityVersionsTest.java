@@ -2,14 +2,25 @@ package com.example.bitcomputer.observability;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mysql.cj.conf.DefaultPropertySet;
+import com.mysql.cj.conf.PropertyDefinitions;
+import com.mysql.cj.conf.PropertyKey;
+import com.zaxxer.hikari.HikariConfig;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.core.env.PropertiesPropertySource;
 
 import java.io.IOException;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.List;
+import java.util.Properties;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -78,6 +89,46 @@ class ObservabilityVersionsTest {
                 .contains("tasks.register('otelAgent')");
         // SDK 가 들어오면 Boot 자동 설정이 에이전트와 별개인 두 번째 SDK 를 띄운다.
         assertThat(build).doesNotContain("opentelemetry-sdk");
+    }
+
+    @Test
+    @DisplayName("MySQL 드라이버 내장 OTel 추적을 모든 프로파일에서 끈다")
+    void mysqlDriverTelemetryIsDisabled() throws IOException {
+        Path resources = repoRoot().resolve("apps/api/src/main/resources");
+        Properties base = new Properties();
+        try (Reader reader = Files.newBufferedReader(resources.resolve("application.properties"), StandardCharsets.UTF_8)) {
+            base.load(reader);
+        }
+
+        // Boot 바인딩이 키 대소문자를 그대로 Hikari 에 넘기는지까지 본다. Hikari 는 이 값을 드라이버 속성으로 준다.
+        HikariConfig hikari = new Binder(ConfigurationPropertySources.from(
+                new PropertiesPropertySource("application.properties", base)))
+                .bind("spring.datasource.hikari", HikariConfig.class)
+                .get();
+        String value = hikari.getDataSourceProperties().getProperty(PropertyKey.openTelemetry.getKeyName());
+        assertThat(value)
+                .as("opentelemetry-api 가 클래스패스에 있어 기본값 PREFERRED 면 드라이버가 에이전트와 겹치는 스팬을 만든다")
+                .isEqualTo("DISABLED");
+
+        // 지금 해석된 Connector/J 가 이 이름과 값을 실제로 받는다. 드라이버를 올려 이름이 바뀌면 여기서 걸린다.
+        Properties driverProperties = new Properties();
+        driverProperties.setProperty(PropertyKey.openTelemetry.getKeyName(), value);
+        DefaultPropertySet propertySet = new DefaultPropertySet();
+        propertySet.initializeProperties(driverProperties);
+        assertThat(propertySet.<PropertyDefinitions.OpenTelemetry>getEnumProperty(PropertyKey.openTelemetry).getValue())
+                .isEqualTo(PropertyDefinitions.OpenTelemetry.DISABLED);
+
+        // 프로파일 파일(docker·dr)이 값을 덮거나 URL 쿼리로 다시 켜지 않는다.
+        List<Path> profiles;
+        try (Stream<Path> files = Files.list(resources)) {
+            profiles = files.filter(f -> f.getFileName().toString().matches("application-.+[.]properties")).toList();
+        }
+        assertThat(profiles).isNotEmpty();
+        for (Path profile : profiles) {
+            assertThat(Files.readString(profile, StandardCharsets.UTF_8))
+                    .as(profile.getFileName().toString())
+                    .doesNotContainIgnoringCase("openTelemetry");
+        }
     }
 
     private static Path repoRoot() {
