@@ -41,6 +41,7 @@ except ImportError:
     load_dotenv = None
 
 from llm_provider import resolve_provider, stub_prescription_response
+from observability import set_current_span_attributes, setup_observability
 
 from verification import verify_prescriptions
 
@@ -229,6 +230,8 @@ app = FastAPI(
     version="0.1.0",
     description="ArangoDB 그래프 + LLM 게이트웨이 기반 처방 추천 에이전트 (Spring Boot 연동용).",
 )
+# OTEL_EXPORTER_OTLP_ENDPOINT 가 없으면 아무것도 하지 않는다.
+setup_observability(app, default_service_name="prescription-api")
 
 _ARANGO_HISTORY_VTX = "recommendation_histories"
 _ARANGO_FALLBACK_RX_VTX = "recommendation_prescriptions"
@@ -502,9 +505,9 @@ def recommend(
     dx_codes = _normalize_disease_codes(req.disease_codes)
 
     _tr_len = len(req.top_rx) if isinstance(req.top_rx, list) else ("str" if isinstance(req.top_rx, str) else "?")
+    # 환자 식별값(patient_id)은 로그에 싣지 않는다. 이 줄들은 Datadog 으로 나갈 수 있다.
     logger.info(
-        "recommend: patient_id=%r fetch_top_rx_from_arango=%s top_rx=%s disease_codes=%s",
-        req.patient_id,
+        "recommend: fetch_top_rx_from_arango=%s top_rx=%s disease_codes=%s",
         req.fetch_top_rx_from_arango,
         _tr_len,
         dx_codes,
@@ -567,9 +570,7 @@ def recommend(
                 req.patient_id, limit=req.arango_top_rx_limit
             )
         except Exception as exc:  # Arango 연결/AQL 실패는 500 이 아니라 경고 후 원본 유지
-            logger.warning(
-                "Arango top_rx 조회 실패 (patient_id=%r): %s", req.patient_id, exc
-            )
+            logger.warning("Arango top_rx 조회 실패: %s", exc)
             rows = []
             trace_tool(
                 "top_rx_from_arango",
@@ -589,9 +590,7 @@ def recommend(
                 input={"patient_id": req.patient_id, "limit": req.arango_top_rx_limit},
                 rowCount=len(rows),
             )
-            logger.info(
-                "Arango 에서 top_rx %d 건 로드 (patient_id=%r)", arango_count, req.patient_id
-            )
+            logger.info("Arango 에서 top_rx %d 건 로드", arango_count)
         else:
             if eval_trace_enabled and not any(
                 row.get("tool") == "top_rx_from_arango" and row.get("status") == "failed"
@@ -604,10 +603,7 @@ def recommend(
                     input={"patient_id": req.patient_id, "limit": req.arango_top_rx_limit},
                     rowCount=0,
                 )
-            logger.info(
-                "Arango 에서 top_rx 를 찾지 못함 (patient_id=%r). 요청의 top_rx 를 그대로 사용.",
-                req.patient_id,
-            )
+            logger.info("Arango 에서 top_rx 를 찾지 못함. 요청의 top_rx 를 그대로 사용.")
     else:
         trace_tool(
             "top_rx_from_arango",
@@ -782,7 +778,8 @@ def recommend(
                 prescriptionCount=len(data.get("prescriptions") or []),
             )
         except ValueError as exc:
-            logger.error("LLM 응답 파싱 실패: %s / raw=%r", exc, raw)
+            # 모델 원문은 환자 증상·처방 문장을 되풀이하므로 길이만 남긴다.
+            logger.error("LLM 응답 파싱 실패: %s (rawLength=%d)", exc, len(raw))
             trace_tool(
                 "json_parse",
                 True,
@@ -796,9 +793,8 @@ def recommend(
         llm_status = "skipped"
         model_rows = []
         logger.info(
-            "조회 후보 0건 — 모델을 호출하지 않는다 (patient_id=%r, disease_codes=%s). "
+            "조회 후보 0건 — 모델을 호출하지 않는다 (disease_codes=%s). "
             "빈 추천 목록은 오류가 아니라 조회 결과다.",
-            req.patient_id,
             dx_codes,
         )
         trace_tool(
@@ -855,13 +851,18 @@ def recommend(
     )
     renal_gate = _safe_renal_gate(notes=renal_notes, items=items)
     if renal_gate.get("status") == "warn":
+        # renalEvidence 는 특이사항 노트 원문이라 싣지 않는다. 판정과 항목 수만 남긴다.
         logger.warning(
-            "신기능 관문 경고 (patient_id=%r): renalStatus=%s evidence=%s",
-            req.patient_id,
+            "신기능 관문 경고: renalStatus=%s items=%d",
             renal_gate.get("renalStatus"),
-            renal_gate.get("renalEvidence"),
+            len(renal_gate.get("items") or []),
         )
 
+    set_current_span_attributes({
+        "prescription.llm_status": llm_status,
+        "prescription.item_count": len(items),
+        "prescription.renal_gate.status": str(renal_gate.get("status") or "unknown"),
+    })
     return PrescriptionRecommendResponse(
         prescriptions=items,
         used_arango_top_rx=used_arango,

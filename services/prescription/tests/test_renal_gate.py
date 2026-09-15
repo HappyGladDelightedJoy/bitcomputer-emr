@@ -360,3 +360,31 @@ def test_recommend_wires_renal_gate(monkeypatch):
 
     assert resp.renalGate["status"] == "warn"
     assert resp.renalGate["renalStatus"] == "impaired"
+
+
+def test_recommend_renal_warning_log_has_no_patient_id_or_note_text(monkeypatch, caplog):
+    """경고 로그에는 판정만 남는다. 노트 원문(renalEvidence)과 patient_id 는 싣지 않는다."""
+    import logging
+
+    import prescription_api as pa
+
+    monkeypatch.setenv("LLM_PROVIDER", "stub")
+    monkeypatch.setattr(
+        pa, "fetch_special_notes_from_arango", lambda pid: [NOTE_DM_CKD]
+    )
+
+    req = pa.PrescriptionRecommendRequest(
+        patient_id="530472595",
+        symptoms="당뇨 추적",
+        history="",
+        top_rx=[{"처방명": DRUG_METFORMIN, "처방코드": "641600390"}],
+        fetch_top_rx_from_arango=False,
+        fetch_cohort_rx_from_arango=False,
+    )
+    with caplog.at_level(logging.WARNING):
+        resp = pa.recommend(req, x_prescription_eval_trace=None)
+
+    assert resp.renalGate["status"] == "warn"
+    assert any("신기능 관문 경고" in r.getMessage() for r in caplog.records)
+    assert "530472595" not in caplog.text
+    assert "DM-CKD" not in caplog.text

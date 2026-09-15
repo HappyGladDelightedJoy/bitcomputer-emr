@@ -547,3 +547,24 @@ def test_recommend_real_mode_content_null_does_not_produce_fake_prescriptions(mo
         pa.recommend(_real_request(), x_prescription_eval_trace=None)
 
     assert exc_info.value.status_code == 502
+
+
+def test_recommend_parse_failure_does_not_log_model_text(monkeypatch, caplog):
+    """모델 원문은 증상·처방 문장을 되풀이한다. 파싱이 실패해도 로그에는 길이만 남는다."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "MODEL-TEXT-SENTINEL 형식 아님"}}]}
+        )
+
+    _install_transport(monkeypatch, handler)
+    monkeypatch.setenv("LLM_PROVIDER", "real")
+    monkeypatch.setenv("LLM_GATEWAY_BASE_URL", "http://llm-gateway:8003/v1")
+
+    with caplog.at_level(logging.ERROR, logger="prescription_api"):
+        with pytest.raises(pa.HTTPException) as exc_info:
+            pa.recommend(_real_request(), None)
+
+    assert exc_info.value.status_code == 502
+    assert "SENTINEL" not in caplog.text
+    assert "rawLength=" in caplog.text

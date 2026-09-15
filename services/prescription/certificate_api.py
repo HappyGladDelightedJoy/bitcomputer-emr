@@ -43,6 +43,7 @@ from certificate_agent import SYSTEM_CERTIFICATE, build_certificate_agent_prompt
 from certificate_verification import verify_certificate, verify_certificate_nli
 from llm_provider import resolve_provider, stub_certificate_response
 from verification_contract import VerificationResult, aggregate_status
+from observability import setup_observability, start_span
 
 logger = logging.getLogger("certificate_api")
 logging.basicConfig(
@@ -151,6 +152,8 @@ app = FastAPI(
     version="0.1.0",
     description="LLM 게이트웨이 기반 진단서 소견 생성 서비스 (Spring Boot 연동용).",
 )
+# OTEL_EXPORTER_OTLP_ENDPOINT 가 없으면 아무것도 하지 않는다. 워커도 이 모듈을 import 해 함께 켜진다.
+setup_observability(app, default_service_name="certificate-api")
 
 
 @app.on_event("startup")
@@ -381,6 +384,11 @@ def _safe_verify_certificate(
         }
 
 
+def _certificate_type_attr(value: Any) -> str:
+    # 요청 문자열을 그대로 스팬에 실으면 값 공간이 열린다(자유 입력이 태그 카디널리티가 된다).
+    return value if value in ("GENERAL", "MILITARY") else "OTHER"
+
+
 def _env_gateway_timeout() -> float:
     raw = os.environ.get("LLM_GATEWAY_TIMEOUT_SECONDS", "180")
     try:
@@ -420,24 +428,33 @@ def run_certificate_generation(
     )
     logger.info("진단서 생성 요청 - history_id=%d, type=%s", req.history_id, req.certificate_type)
 
-    if resolve_provider() == "stub":
-        certificate = stub_certificate_response(req)
-        llm_status = "stub"
-    else:
-        remaining = _remaining()
-        if remaining is not None and remaining <= 0:
-            raise RuntimeError("budget_exhausted")
-        timeout = None if remaining is None else min(_env_gateway_timeout(), remaining)
-        certificate = _invoke_gateway_text(SYSTEM_CERTIFICATE, user_msg, _default_llm_model(), timeout=timeout)
-        llm_status = "real"
+    # 스팬에는 단계·유형·상태만 싣는다. 환자 이름·증상·소견 문장은 싣지 않는다.
+    with start_span("certificate.generate", attributes={
+        "emr.job.stage": "llm_generate",
+        "certificate.type": _certificate_type_attr(req.certificate_type),
+    }) as generate_span:
+        if resolve_provider() == "stub":
+            certificate = stub_certificate_response(req)
+            llm_status = "stub"
+        else:
+            remaining = _remaining()
+            if remaining is not None and remaining <= 0:
+                raise RuntimeError("budget_exhausted")
+            timeout = None if remaining is None else min(_env_gateway_timeout(), remaining)
+            certificate = _invoke_gateway_text(SYSTEM_CERTIFICATE, user_msg, _default_llm_model(), timeout=timeout)
+            llm_status = "real"
+        generate_span.set_attribute("llm.status", llm_status)
 
     remaining = _remaining()
     nli_budget = None if remaining is None else max(0.0, min(NLI_TIMEOUT_SECONDS, remaining))
     logger.info("진단서 생성 완료 - history_id=%d, length=%d", req.history_id, len(certificate))
+    with start_span("certificate.verify", attributes={"emr.job.stage": "verify"}) as verify_span:
+        verification = _safe_verify_certificate(req, certificate, nli_budget_seconds=nli_budget)
+        verify_span.set_attribute("verification.status", str((verification or {}).get("status") or "unknown"))
     return CertificateGenerateResponse(
         medicalCertificate=certificate,
         llmStatus=llm_status,
-        verification=_safe_verify_certificate(req, certificate, nli_budget_seconds=nli_budget),
+        verification=verification,
     )
 
 
