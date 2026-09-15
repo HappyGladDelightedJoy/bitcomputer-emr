@@ -45,6 +45,9 @@ jobs:
       web: ${{ steps.matrix.outputs.web }}
       python: ${{ steps.matrix.outputs.python }}
       compose: ${{ steps.filter.outputs.compose }}
+      # 수집 계정·job 상태 쿼리. e2e 만 이 파일을 쓰므로 compose 에 섞지 않는다 -
+      # 섞으면 이 파일만 바뀐 PR 에서 쓰지도 않는 dr 잡까지 돈다.
+      observability_sql: ${{ steps.filter.outputs.observability-sql }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
@@ -63,7 +66,7 @@ jobs:
             compose:
               - 'infra/**'
               - 'tests/e2e/**'
-              - 'scripts/observability/**'
+            observability-sql: ['scripts/observability/**']
             spring-boot:      ['apps/api/**']
             frontend:         ['apps/web/**']
             prescription:     ['services/prescription/**']
@@ -257,12 +260,15 @@ jobs:
     needs: [changes, api, web, services]
     # 앞선 잡이 건너뛰어도(skipped) 돈다. compose 나 앱이 하나라도 바뀌면
     # 통합 경로는 확인해야 한다 - 계약은 서비스를 가로지른다.
+    # scripts/observability 만 바뀌어도 돈다. 아래 수집 쿼리 단계가 그 파일을 쓴다.
     if: |
       always()
       && needs.api.result != 'failure'
       && needs.web.result != 'failure'
       && needs.services.result != 'failure'
-      && (needs.changes.outputs.services != '[]' || needs.changes.outputs.compose == 'true')
+      && (needs.changes.outputs.services != '[]'
+          || needs.changes.outputs.compose == 'true'
+          || needs.changes.outputs.observability_sql == 'true')
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
