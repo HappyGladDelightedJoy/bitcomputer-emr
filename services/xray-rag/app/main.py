@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api import routes_admin, routes_cases, routes_health, routes_inference
 from app.config import get_settings
+from app.observability import setup_observability
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -44,6 +45,9 @@ from app.env_check import require_env
 require_env(["ARANGO_PASSWORD"])
 
 app = create_app()
+# 밖으로 나가는 호출은 python-arango(requests)뿐이고 계측 목록 밖이라 서버 스팬만 남는다.
+# httpx 는 테스트에서만 쓰므로 계측하지 않는다. ml 폴백의 print() 는 JSON 이 아닌 줄로 남는다.
+setup_observability(app, default_service_name="xraygraph", instrument_httpx=False)
 
 
 if __name__ == "__main__":  # pragma: no cover
