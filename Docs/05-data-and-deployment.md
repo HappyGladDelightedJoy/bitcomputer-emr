@@ -45,11 +45,14 @@ flowchart TB
 | `history_diagnose` | 진료별 저장 처방 스냅샷 |
 | `radiology_report` | X-ray 분석 요청과 결과 |
 | `validation_job` | 비동기 검증 job 상태 |
+| `certificate_job` | 비동기 진단서 생성 job 상태와 결과 |
 | `validation_result` | 검증 에이전트 최종 JSON 결과 |
 | `validation_event` | 이전 outbox 방식 검증 이벤트. 현재 RabbitMQ 흐름에서는 기본 비활성화 |
 | `medical_certificate` | 진단서 PDF 경로, AI 원문, 저장 소견, 피드백 타입 |
 | `prescription_feedback` | 추천 처방 피드백 |
 | `phrase` | 직원별 상용구 |
+
+`emr_observability` 스키마에는 수집기 전용 뷰 둘(`validation_job_state`, `certificate_job_state`)만 있다. 앱은 쓰지 않는다 - [scripts/observability/README.md](../scripts/observability/README.md).
 
 ## 3. RabbitMQ 설계
 
