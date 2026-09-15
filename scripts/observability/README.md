@@ -127,6 +127,13 @@ Secret 이 갱신되기 전에 재시작하면 새 파드가 옛 비밀번호로
 
 ### 3.1 새 비밀번호를 걸고 옛 비밀번호를 남긴다
 
+바꾸기 전에 Secrets Manager 값의 지문을 적어 둔다. 바꾼 뒤 지문이 달라져야 한다 - 같으면 다른
+시크릿이나 속성을 고친 것이다.
+
+```bash
+printf '%s' "$(secret emr-platform/prod/observability-db password)" | sha256sum
+```
+
 2.1 대로 새 값을 `emr-platform/prod/observability-db` 에 넣는다. 2.2 로 터널을 열고,
 2.3 과 같은 터미널(`secret`·`RDS_SECRET_ARN`)에서 실행한다.
 
