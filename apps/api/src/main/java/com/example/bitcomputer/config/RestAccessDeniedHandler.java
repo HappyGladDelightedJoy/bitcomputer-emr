@@ -1,5 +1,7 @@
 package com.example.bitcomputer.config;
 
+import com.example.bitcomputer.observability.AuditEvents;
+import com.example.bitcomputer.observability.BusinessSpan;
 import com.example.bitcomputer.service.AuditService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -10,6 +12,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.security.web.csrf.CsrfException;
+import org.springframework.security.web.csrf.MissingCsrfTokenException;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -49,11 +52,18 @@ public class RestAccessDeniedHandler implements AccessDeniedHandler {
         // 앞에 두므로, CSRF 로 거부된 요청도 쿠키에 유효한 JWT 가 있었다면 여기서
         // "anonymous" 가 아니라 실제 행위자를 얻는다.)
         String action = accessDeniedException instanceof CsrfException ? "CSRF_REJECTED" : "ACCESS_DENIED";
+        // 토큰이 아예 없는 요청(만료·새 탭)과 틀린 토큰(위조 의심)을 이벤트에서 나눠 본다.
+        String reasonCode = accessDeniedException instanceof MissingCsrfTokenException ? "CSRF_TOKEN_MISSING"
+                : accessDeniedException instanceof CsrfException ? "CSRF_TOKEN_INVALID"
+                : "ROLE_NOT_PERMITTED";
         String clientIp = auditService.clientIp(request);
         String detail = request.getMethod() + " " + request.getRequestURI();
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         String actorUsername = AuditService.resolveActorUsername(authentication);
         String actorRole = AuditService.resolveActorRole(authentication);
+        // DB 기록보다 먼저 남긴다 - 기록이 실패해도 이벤트는 나간다.
+        AuditEvents.audit(action, AuditService.DENIED, reasonCode, actorRole);
+        BusinessSpan.failure(reasonCode);
         try {
             auditService.record(
                     action,

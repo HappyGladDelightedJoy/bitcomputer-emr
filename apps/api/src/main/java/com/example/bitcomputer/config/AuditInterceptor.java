@@ -1,6 +1,7 @@
 package com.example.bitcomputer.config;
 
 import com.example.bitcomputer.annotation.Audited;
+import com.example.bitcomputer.observability.AuditEvents;
 import com.example.bitcomputer.service.AuditService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -71,6 +72,9 @@ public class AuditInterceptor implements HandlerInterceptor {
         // 상태 코드로 변환해 응답에 반영한 뒤이므로(그래서 이 시점의 ex 인자는
         // 사실상 항상 null 이다), response.getStatus() 하나만 보면 된다.
         String outcome = response.getStatus() < 400 ? AuditService.GRANTED : AuditService.DENIED;
+        String reasonCode = response.getStatus() < 400 ? AuditEvents.REASON_OK : "HTTP_" + response.getStatus();
+        // DB 기록 성공 여부와 무관하게 남긴다 - 감사 DB 가 죽은 날에도 이벤트는 수집된다.
+        AuditEvents.audit(context.action(), outcome, reasonCode);
 
         // 감사 로그 기록 실패(제약 위반, DB 다운 등)가 진료 행위 자체를 막아서는
         // 안 된다 — 병원 EMR 에서 감사 DB 의 일시적 장애 때문에 의사가 차트를

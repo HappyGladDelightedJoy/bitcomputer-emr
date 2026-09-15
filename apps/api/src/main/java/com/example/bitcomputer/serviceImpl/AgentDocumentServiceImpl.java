@@ -8,6 +8,8 @@ import com.example.bitcomputer.model.CertificateFormDTO;
 import com.example.bitcomputer.model.CertificateHistoryDTO;
 import com.example.bitcomputer.model.CertificateJobStartResponseDTO;
 import com.example.bitcomputer.model.PastPrescriptionDTO;
+import com.example.bitcomputer.observability.AuditEvents;
+import com.example.bitcomputer.observability.BusinessSpan;
 import com.example.bitcomputer.service.AgentDocumentService;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.extern.slf4j.Slf4j;
@@ -274,11 +276,20 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
         // 생성만 막는다 - 조회는 AI 와 무관한 DB 읽기다.
         aiFeatures.requireEnabled();
 
+        // operation 은 여기서 두지 않는다 - certificateJobService.start 가 certificate_job.start 로 남긴다.
         History history = historyRepository.findById(historyId)
-                .orElseThrow(() -> new EntityNotFoundException("History not found: " + historyId));
+                .orElseThrow(() -> {
+                    AuditEvents.linkDenied("CERTIFICATE_GENERATE", "HISTORY_NOT_FOUND");
+                    BusinessSpan.failure("HISTORY_NOT_FOUND");
+                    return new EntityNotFoundException("History not found: " + historyId);
+                });
 
         Patient patient = patientRepository.findById(history.getPatientId())
-                .orElseThrow(() -> new EntityNotFoundException("Patient not found: " + history.getPatientId()));
+                .orElseThrow(() -> {
+                    AuditEvents.linkDenied("CERTIFICATE_GENERATE", "PATIENT_NOT_FOUND");
+                    BusinessSpan.failure("PATIENT_NOT_FOUND");
+                    return new EntityNotFoundException("Patient not found: " + history.getPatientId());
+                });
 
         List<HistoryDisease> diseases = historyDiseaseRepository.findByHistoryId(historyId);
         List<HistoryDiagnose> diagnoses = historyDiagnoseRepository.findByHistoryId(historyId);
@@ -369,6 +380,7 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
             String certificateJobId,
             String username) {
 
+        BusinessSpan.operation("certificate.save");
         String pdfFilePath = null;
 
         if (pdfFile != null && !pdfFile.isEmpty()) {
@@ -393,6 +405,7 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
         record.setCreatedAt(LocalDateTime.now());
 
         medicalCertificateRepository.save(record);
+        BusinessSpan.success();
         log.info("진단서 저장 완료 - historyId: {}, feedbackType: {}", historyId, feedbackType);
     }
 

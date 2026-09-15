@@ -5,6 +5,7 @@ import com.example.bitcomputer.entity.Employee;
 import com.example.bitcomputer.entity.Patient;
 import com.example.bitcomputer.entity.Role;
 import com.example.bitcomputer.model.PatientDTO;
+import com.example.bitcomputer.observability.BusinessSpan;
 import com.example.bitcomputer.service.PatientService;
 
 import org.springframework.http.HttpStatus;
@@ -26,6 +27,7 @@ public class PatientServiceImpl implements PatientService {
 
     @Override
     public PatientDTO createPatient(PatientDTO request) {
+        BusinessSpan.operation("reception.patient_register");
         validateRequest(request);
 
         if (patientRepository.existsByIdentityNumber(request.getIdentityNumber())) {
@@ -47,6 +49,7 @@ public class PatientServiceImpl implements PatientService {
             if (changed) {
                 existing = patientRepository.save(existing);
             }
+            BusinessSpan.success();
             return mapToDto(existing);
         }
 
@@ -60,28 +63,40 @@ public class PatientServiceImpl implements PatientService {
 
         Patient saved = patientRepository.save(patient);
 
+        BusinessSpan.success();
         return mapToDto(saved);
     }
 
     @Override
     public PatientDTO searchPatientById(int id) {
+        BusinessSpan.operation("patient.lookup");
         Patient patient = patientRepository.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Patient not found with id " + id));
+                .orElseThrow(() -> {
+                    BusinessSpan.failure("PATIENT_NOT_FOUND");
+                    return new ResponseStatusException(HttpStatus.NOT_FOUND, "Patient not found with id " + id);
+                });
+        BusinessSpan.success();
         return mapToDto(patient);
     }
 
     @Override
     public PatientDTO searchPatientByIdentityNumber(String identityNumber) {
+        BusinessSpan.operation("patient.lookup");
         if (!patientRepository.existsByIdentityNumber(identityNumber)) {
+            BusinessSpan.failure("PATIENT_NOT_FOUND");
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Patient not found with identityNumber " + identityNumber);
         }
         Patient patient = patientRepository.findByIdentityNumber(identityNumber);
+        BusinessSpan.success();
         return mapToDto(patient);
     }
 
     @Override
     public List<PatientDTO> getAllPatients() {
+        BusinessSpan.operation("patient.list");
         List<Patient> patients = patientRepository.findAll();
+        BusinessSpan.itemCount(patients.size());
+        BusinessSpan.success();
         return patients.stream()
                 .map(this::mapToDto)
                 .collect(Collectors.toList());

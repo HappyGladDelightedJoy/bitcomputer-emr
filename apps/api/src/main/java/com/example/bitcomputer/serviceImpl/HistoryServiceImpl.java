@@ -7,6 +7,7 @@ import com.example.bitcomputer.entity.Patient;
 import com.example.bitcomputer.model.HistoryDTO;
 import com.example.bitcomputer.model.PatientDTO;
 import com.example.bitcomputer.model.WriteHistoryDTO;
+import com.example.bitcomputer.observability.BusinessSpan;
 import com.example.bitcomputer.service.HistoryService;
 import org.springframework.stereotype.Service;
 
@@ -33,15 +34,21 @@ public class HistoryServiceImpl implements HistoryService {
 
     @Override
     public HistoryDTO writeHistory(HistoryDTO request) {
+        BusinessSpan.operation("treatment.history_create");
         History history = mapToEntity(request);
         History saved = historyRepository.save(history);
+        BusinessSpan.success();
         return mapToDto(saved);
     }
 
     @Override
     public HistoryDTO updateHistory(int id, HistoryDTO request) {
+        BusinessSpan.operation("treatment.history_update");
         History history = historyRepository.findById(id)
-                .orElseThrow(() -> new EntityNotFoundException("History not found with id " + id));
+                .orElseThrow(() -> {
+                    BusinessSpan.failure("HISTORY_NOT_FOUND");
+                    return new EntityNotFoundException("History not found with id " + id);
+                });
 
         if (request.getEmployeeId() != null) {
             history.setEmployeeId(request.getEmployeeId());
@@ -63,6 +70,7 @@ public class HistoryServiceImpl implements HistoryService {
         }
 
         History saved = historyRepository.save(history);
+        BusinessSpan.success();
         return mapToDto(saved);
     }
 
@@ -95,12 +103,18 @@ public class HistoryServiceImpl implements HistoryService {
     //Description: 로그인한 직원이 조건에 따라 환자의 진료 기록을 검색. 검색 성공 시, 조건에 맞는 진료 기록 목록을 반환.
     @Override
     public Map<String, Object> searchHistory(int patientId, LocalDate startDate, LocalDate endDate) {
+        BusinessSpan.operation("treatment.history_search");
         Patient patient = patientRepository.findById(patientId)
-                .orElseThrow(() -> new EntityNotFoundException("Patient not found with id " + patientId));
+                .orElseThrow(() -> {
+                    BusinessSpan.failure("PATIENT_NOT_FOUND");
+                    return new EntityNotFoundException("Patient not found with id " + patientId);
+                });
 
         LocalDateTime start = convertToStartOfDay(startDate);
         LocalDateTime end = convertToEndOfDay(endDate);
         List<History> histories = historyRepository.searchHistories(patientId, start, end);
+        BusinessSpan.itemCount(histories.size());
+        BusinessSpan.success();
 
         java.util.Map<String, Object> result = new java.util.HashMap<>();
         result.put("patientId", patient.getId());
@@ -112,6 +126,7 @@ public class HistoryServiceImpl implements HistoryService {
 
     @Override
     public HistoryDTO writeHistory(WriteHistoryDTO request) {
+        BusinessSpan.operation("treatment.history_create");
         History history = new History();
         history.setEmployeeId(request.getEmployeeId());
         history.setPatientId(request.getPatientId());
@@ -120,20 +135,28 @@ public class HistoryServiceImpl implements HistoryService {
         history.setMemo(request.getMemo());
         history.setEntryDate(convertToLocalDateTime(request.getEntryDate()));
 
-        return mapToDto(historyRepository.save(history));
+        History saved = historyRepository.save(history);
+        BusinessSpan.success();
+        return mapToDto(saved);
     }
 
     @Override
     public HistoryDTO updateHistory(int id, WriteHistoryDTO request) {
+        BusinessSpan.operation("treatment.history_update");
         History history = historyRepository.findById(id)
-                .orElseThrow(() -> new EntityNotFoundException("History not found with id " + id));
+                .orElseThrow(() -> {
+                    BusinessSpan.failure("HISTORY_NOT_FOUND");
+                    return new EntityNotFoundException("History not found with id " + id);
+                });
         history.setEmployeeId(request.getEmployeeId());
         history.setPatientId(request.getPatientId());
         history.setDeptId(request.getDeptId());
         history.setSymptomDetail(request.getSymptomDetail());
         history.setMemo(request.getMemo());
         history.setEntryDate(convertToLocalDateTime(request.getEntryDate()));
-        return mapToDto(historyRepository.save(history));
+        History saved = historyRepository.save(history);
+        BusinessSpan.success();
+        return mapToDto(saved);
     }
 
     private LocalDateTime convertToLocalDateTime(LocalDate entryDate) {

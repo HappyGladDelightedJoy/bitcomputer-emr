@@ -7,6 +7,7 @@ import com.example.bitcomputer.entity.Waiting;
 import com.example.bitcomputer.jwt.JwtTokenProvider;
 import com.example.bitcomputer.jwt.TokenInfo;
 import com.example.bitcomputer.model.WaitingDTO;
+import com.example.bitcomputer.observability.BusinessSpan;
 import com.example.bitcomputer.service.WaitingService;
 import jakarta.transaction.Transactional;
 import org.springframework.stereotype.Service;
@@ -35,6 +36,7 @@ public class WaitingServiceImpl implements WaitingService {
     @Override
     @Transactional
     public TokenInfo registerWaiting(WaitingDTO waitingDTO) {
+        BusinessSpan.operation("reception.register");
         Waiting waiting = new Waiting();
         waiting.setPatientId(waitingDTO.getPatientId());
         waiting.setDeptId(resolveDeptId(waitingDTO.getDeptId()));
@@ -52,6 +54,7 @@ public class WaitingServiceImpl implements WaitingService {
 
         // 저장
         Waiting savedWaiting = waitingRepository.save(waiting);
+        BusinessSpan.success();
 
         // JWT 토큰 생성
         String patientIdStr = String.valueOf(savedWaiting.getPatientId());
@@ -63,7 +66,10 @@ public class WaitingServiceImpl implements WaitingService {
 
     @Override
     public List<WaitingDTO> getWaitingList() {
+        BusinessSpan.operation("reception.list");
         List<Waiting> waitingList = waitingRepository.findAll();
+        BusinessSpan.itemCount(waitingList.size());
+        BusinessSpan.success();
 
         return waitingList.stream()
                 .map(this::convertToDTO)
@@ -73,10 +79,12 @@ public class WaitingServiceImpl implements WaitingService {
     @Override
     @Transactional
     public TokenInfo updateWaitingState(int patientId) {
+        BusinessSpan.operation("reception.complete");
         // 상태에 관계없이 최신 대기 정보를 찾음 (completed가 아닌 경우)
         Optional<Waiting> optionalWaiting = waitingRepository.findFirstByPatientIdOrderByIdDesc(patientId);
 
         if (optionalWaiting.isEmpty()) {
+            BusinessSpan.failure("WAITING_NOT_FOUND");
             throw new IllegalArgumentException("해당 환자의 대기 정보를 찾을 수 없습니다.");
         }
 
@@ -84,12 +92,14 @@ public class WaitingServiceImpl implements WaitingService {
 
         // 이미 완료된 경우는 변경하지 않음
         if ("completed".equals(waiting.getState())) {
+            BusinessSpan.failure("WAITING_ALREADY_COMPLETED");
             throw new IllegalArgumentException("이미 완료된 진료입니다.");
         }
 
         waiting.setState("completed");
 
         Waiting updatedWaiting = waitingRepository.save(waiting);
+        BusinessSpan.success();
 
         // JWT 토큰 생성
         String patientIdStr = String.valueOf(updatedWaiting.getPatientId());
@@ -103,10 +113,12 @@ public class WaitingServiceImpl implements WaitingService {
     @Override
     @Transactional
     public TokenInfo updateWaitingStateToHold(int patientId) {
+        BusinessSpan.operation("reception.hold");
         // 상태에 관계없이 최신 대기 정보를 찾음 (completed가 아닌 경우)
         Optional<Waiting> optionalWaiting = waitingRepository.findFirstByPatientIdOrderByIdDesc(patientId);
 
         if (optionalWaiting.isEmpty()) {
+            BusinessSpan.failure("WAITING_NOT_FOUND");
             throw new IllegalArgumentException("해당 환자의 대기 정보를 찾을 수 없습니다.");
         }
 
@@ -114,12 +126,14 @@ public class WaitingServiceImpl implements WaitingService {
 
         // 이미 완료된 경우는 변경하지 않음
         if ("completed".equals(waiting.getState())) {
+            BusinessSpan.failure("WAITING_ALREADY_COMPLETED");
             throw new IllegalArgumentException("이미 완료된 진료는 보류로 변경할 수 없습니다.");
         }
 
         waiting.setState("hold");
 
         Waiting updatedWaiting = waitingRepository.save(waiting);
+        BusinessSpan.success();
 
         // JWT 토큰 생성
         String patientIdStr = String.valueOf(updatedWaiting.getPatientId());
@@ -132,15 +146,21 @@ public class WaitingServiceImpl implements WaitingService {
     @Override
     @Transactional
     public TokenInfo updateWaitingStateByWaitingId(int waitingId) {
+        BusinessSpan.operation("reception.complete");
         Waiting waiting = waitingRepository.findById(waitingId)
-                .orElseThrow(() -> new IllegalArgumentException("해당 대기 정보를 찾을 수 없습니다."));
+                .orElseThrow(() -> {
+                    BusinessSpan.failure("WAITING_NOT_FOUND");
+                    return new IllegalArgumentException("해당 대기 정보를 찾을 수 없습니다.");
+                });
 
         if ("completed".equals(waiting.getState())) {
+            BusinessSpan.failure("WAITING_ALREADY_COMPLETED");
             throw new IllegalArgumentException("이미 완료된 진료입니다.");
         }
 
         waiting.setState("completed");
         Waiting updatedWaiting = waitingRepository.save(waiting);
+        BusinessSpan.success();
 
         String patientIdStr = String.valueOf(updatedWaiting.getPatientId());
         String accessToken = jwtTokenProvider.generateAccessToken(patientIdStr, Role.DEFAULT);
@@ -151,15 +171,21 @@ public class WaitingServiceImpl implements WaitingService {
     @Override
     @Transactional
     public TokenInfo updateWaitingStateToHoldByWaitingId(int waitingId) {
+        BusinessSpan.operation("reception.hold");
         Waiting waiting = waitingRepository.findById(waitingId)
-                .orElseThrow(() -> new IllegalArgumentException("해당 대기 정보를 찾을 수 없습니다."));
+                .orElseThrow(() -> {
+                    BusinessSpan.failure("WAITING_NOT_FOUND");
+                    return new IllegalArgumentException("해당 대기 정보를 찾을 수 없습니다.");
+                });
 
         if ("completed".equals(waiting.getState())) {
+            BusinessSpan.failure("WAITING_ALREADY_COMPLETED");
             throw new IllegalArgumentException("이미 완료된 진료는 보류로 변경할 수 없습니다.");
         }
 
         waiting.setState("hold");
         Waiting updatedWaiting = waitingRepository.save(waiting);
+        BusinessSpan.success();
 
         String patientIdStr = String.valueOf(updatedWaiting.getPatientId());
         String accessToken = jwtTokenProvider.generateAccessToken(patientIdStr, Role.DEFAULT);
@@ -170,9 +196,14 @@ public class WaitingServiceImpl implements WaitingService {
     @Override
     @Transactional
     public void deleteWaitingByWaitingId(int waitingId) {
+        BusinessSpan.operation("reception.cancel");
         Waiting waiting = waitingRepository.findById(waitingId)
-                .orElseThrow(() -> new IllegalArgumentException("해당 대기 정보를 찾을 수 없습니다."));
+                .orElseThrow(() -> {
+                    BusinessSpan.failure("WAITING_NOT_FOUND");
+                    return new IllegalArgumentException("해당 대기 정보를 찾을 수 없습니다.");
+                });
         waitingRepository.delete(waiting);
+        BusinessSpan.success();
     }
 
     private WaitingDTO convertToDTO(Waiting waiting) {

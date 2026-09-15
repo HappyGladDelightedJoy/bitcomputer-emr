@@ -1,6 +1,9 @@
 package com.example.bitcomputer.config;
 
 import com.example.bitcomputer.jwt.JwtAuthenticationFilter;
+import com.example.bitcomputer.observability.AuditEvents;
+import com.example.bitcomputer.observability.BusinessSpan;
+import com.example.bitcomputer.service.AuditService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -24,6 +27,9 @@ import java.util.List;
 
 @Configuration
 public class SecurityConfig {
+
+    private static final HttpStatusEntryPoint UNAUTHORIZED_ENTRY_POINT =
+            new HttpStatusEntryPoint(org.springframework.http.HttpStatus.UNAUTHORIZED);
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
     private final CsrfCookieFilter csrfCookieFilter;
@@ -94,8 +100,13 @@ public class SecurityConfig {
             )
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .exceptionHandling(e -> e
-                .authenticationEntryPoint(
-                        new HttpStatusEntryPoint(org.springframework.http.HttpStatus.UNAUTHORIZED))
+                // 인증 없음은 DB 감사 행을 남기지 않고 이벤트로만 남긴다. 로그인 전 SPA 가
+                // get_role 을 부를 때마다 401 이 나므로, 행으로 쌓으면 access_audit_log 가 잡음으로 찬다.
+                .authenticationEntryPoint((request, response, authException) -> {
+                    AuditEvents.audit("AUTHENTICATION_REQUIRED", AuditService.DENIED, "NO_VALID_TOKEN", "ANONYMOUS");
+                    BusinessSpan.failure("NO_VALID_TOKEN");
+                    UNAUTHORIZED_ENTRY_POINT.commence(request, response, authException);
+                })
                 .accessDeniedHandler(restAccessDeniedHandler)
             )
             .authorizeHttpRequests(auth -> auth

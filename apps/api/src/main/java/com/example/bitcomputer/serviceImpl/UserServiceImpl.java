@@ -10,6 +10,9 @@ import com.example.bitcomputer.entity.Employee;
 import com.example.bitcomputer.entity.Role;
 import com.example.bitcomputer.exception.DuplicateUsernameException;
 import com.example.bitcomputer.exception.InvalidCredentialsException;
+import com.example.bitcomputer.observability.AuditEvents;
+import com.example.bitcomputer.observability.BusinessSpan;
+import com.example.bitcomputer.service.AuditService;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import com.example.bitcomputer.jwt.JwtTokenProvider;
@@ -59,18 +62,27 @@ public class UserServiceImpl implements UserService {
 
     @Override
     public TokenInfo loginUser(LoginRequestDTO loginRequestDTO) {
+        BusinessSpan.operation("user.login");
         // 사용자 부재/비밀번호 불일치를 동일한 예외·메시지로 던져 사용자 존재
-        // 여부를 노출하지 않는다.
+        // 여부를 노출하지 않는다. 스팬·이벤트의 코드도 같게 둔다 - 코드가 다르면
+        // 로그만으로 계정 존재 여부를 알 수 있다.
         Employee employee = userRepository.findByUsername(loginRequestDTO.getUsername());
         if (employee == null) {
+            BusinessSpan.failure("INVALID_CREDENTIALS");
+            AuditEvents.audit("LOGIN", AuditService.DENIED, "INVALID_CREDENTIALS", "ANONYMOUS");
             throw new InvalidCredentialsException("Invalid username or password");
         }
         if (!passwordEncoder.matches(loginRequestDTO.getPassword(), employee.getPassword())) {
+            BusinessSpan.failure("INVALID_CREDENTIALS");
+            AuditEvents.audit("LOGIN", AuditService.DENIED, "INVALID_CREDENTIALS", "ANONYMOUS");
             throw new InvalidCredentialsException("Invalid username or password");
         }
         String accessToken = jwtTokenProvider.generateAccessToken(
                 employee.getUsername(), employee.getRole());
         String refreshToken = jwtTokenProvider.generateRefreshToken(employee.getUsername());
+        BusinessSpan.success();
+        BusinessSpan.actorRole(employee.getRole().name());
+        AuditEvents.audit("LOGIN", AuditService.GRANTED, AuditEvents.REASON_OK, employee.getRole().name());
         return new TokenInfo("Bearer", accessToken, refreshToken);
     }
 

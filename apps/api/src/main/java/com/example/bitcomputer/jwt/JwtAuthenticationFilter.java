@@ -2,6 +2,7 @@ package com.example.bitcomputer.jwt;
 
 import com.example.bitcomputer.config.CookieFactory;
 import com.example.bitcomputer.entity.Role;
+import com.example.bitcomputer.observability.BusinessSpan;
 import com.example.bitcomputer.serviceImpl.TokenBlacklistService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -53,6 +54,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             var authentication = new UsernamePasswordAuthenticationToken(
                     username, null, List.of(authority));
             SecurityContextHolder.getContext().setAuthentication(authentication);
+            // username 은 스팬에 싣지 않는다. 역할만으로 권한 문제를 가른다.
+            BusinessSpan.actorRole(role.name());
         }
 
         filterChain.doFilter(request, response);

@@ -3,6 +3,7 @@ package com.example.bitcomputer.serviceImpl;
 import com.example.bitcomputer.Repository.CertificateJobRepository;
 import com.example.bitcomputer.entity.CertificateJob;
 import com.example.bitcomputer.entity.CertificateJobStatus;
+import com.example.bitcomputer.observability.BusinessSpan;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -36,9 +37,11 @@ public class CertificateJobSweeper {
 
     @Scheduled(fixedDelayString = "${certificate.job.sweep-delay-ms:60000}", initialDelayString = "60000")
     public void sweep() {
+        BusinessSpan.operation("certificate_job.sweep");
         LocalDateTime before = LocalDateTime.now(SEOUL_ZONE).minusMinutes(staleMinutes);
         List<CertificateJob> stale = repository.findByStatusInAndCreatedAtBefore(
                 List.of(CertificateJobStatus.PENDING, CertificateJobStatus.RUNNING), before);
+        BusinessSpan.itemCount(stale.size());
         for (CertificateJob job : stale) {
             job.setStatus(CertificateJobStatus.FAILED);
             job.setLastError("timeout");
