@@ -152,6 +152,120 @@ def test_exception_message_never_logged(memory_tracing):
     assert secret not in dump
 
 
+# --- 로그 위생 (install_log_hygiene) ---------------------------------------------
+
+
+def test_plain_formatter_drops_exception_message():
+    secret = "-".join(["SECRET", "PATIENT"])
+    try:
+        raise ValueError(secret)
+    except ValueError:
+        record = _record("실패", exc_info=sys.exc_info(), level=logging.ERROR)
+    text = observability.PlainLogFormatter().format(record)
+    assert secret not in text
+    assert "ValueError" in text
+    assert "test_plain_formatter_drops_exception_message" in text
+
+
+def test_access_log_filter_scrubs_query_and_ids():
+    record = logging.LogRecord(
+        "uvicorn.access", logging.INFO, __file__, 1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:1234", "GET", "/api/patients/123/histories/45?x=1", "1.1", 200),
+        None,
+    )
+    assert observability.AccessLogHygieneFilter().filter(record) is True
+    assert record.args[2] == "/api/patients/{id}/histories/{id}"
+    assert record.args[0] == "127.0.0.1:1234"
+    assert record.args[3] == "1.1"
+    assert record.args[4] == 200
+
+    plain = logging.LogRecord(
+        "uvicorn.access", logging.INFO, __file__, 1, "%s %s %s %s", ("a", "b", "c", "d"), None
+    )
+    before = plain.args
+    assert observability.AccessLogHygieneFilter().filter(plain) is True
+    assert plain.args == before
+
+
+def test_install_log_hygiene_preserves_uvicorn_formatters(capsys):
+    """uvicorn CLI 기본 로깅(dictConfig(uvicorn.config.LOGGING_CONFIG)) 위에
+    install_log_hygiene 을 걸어도 DefaultFormatter/AccessFormatter 가 formatMessage 에서
+    채우는 levelprefix/client_addr/request_line 필드가 없어서 나는 'Logging error' 가
+    없어야 하고, exc_info 의 원본 예외 메시지가 stderr 로 새면 안 된다.
+    """
+    import copy
+    import io
+    import logging.config
+
+    import uvicorn.config
+
+    logging.config.dictConfig(copy.deepcopy(uvicorn.config.LOGGING_CONFIG))
+    try:
+        observability.install_log_hygiene(("uvicorn", "uvicorn.access"))
+
+        access_logger = logging.getLogger("uvicorn.access")
+        access_stream = io.StringIO()
+        for handler in access_logger.handlers:
+            handler.stream = access_stream
+        access_logger.info(
+            '%s - "%s %s HTTP/%s" %d',
+            "127.0.0.1:1234", "GET", "/api/patients/123/histories/45?x=1", "1.1", 200,
+        )
+
+        error_logger = logging.getLogger("uvicorn.error")
+        error_stream = io.StringIO()
+        for handler in logging.getLogger("uvicorn").handlers:
+            handler.stream = error_stream
+        secret = "-".join(["SECRET", "PATIENT", "999"])
+        try:
+            raise ValueError(secret)
+        except ValueError:
+            error_logger.error("failed", exc_info=True)
+
+        captured = capsys.readouterr()
+        access_out = access_stream.getvalue()
+        error_out = error_stream.getvalue()
+
+        assert "Logging error" not in captured.err
+        assert "Logging error" not in access_out
+        assert "Logging error" not in error_out
+        assert access_out.count("\n") == 1
+        assert "/api/patients/{id}/histories/{id}" in access_out
+        assert error_out.count("ERROR:") == 1
+        assert "ValueError" in error_out
+        assert secret not in error_out
+        assert secret not in captured.err
+    finally:
+        for name in ("uvicorn", "uvicorn.access", "uvicorn.error"):
+            logger = logging.getLogger(name)
+            logger.handlers.clear()
+            logger.filters.clear()
+            logger.propagate = True
+            logger.setLevel(logging.NOTSET)
+
+
+def test_log_hygiene_is_idempotent():
+    logger_name = "test.observability.hygiene.idempotent"
+    logger = logging.getLogger(logger_name)
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
+    try:
+        observability.install_log_hygiene((logger_name,))
+        first = logger.handlers[0].formatter
+        assert isinstance(first, observability.PlainLogFormatter)
+
+        observability.install_log_hygiene((logger_name,))
+        assert logger.handlers[0].formatter is first
+
+        access_logger = logging.getLogger("uvicorn.access")
+        filters = [f for f in access_logger.filters if isinstance(f, observability.AccessLogHygieneFilter)]
+        assert len(filters) == 1
+    finally:
+        logger.removeHandler(handler)
+
+
 # --- 진단서 스팬 ----------------------------------------------------------------
 
 

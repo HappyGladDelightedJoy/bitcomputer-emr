@@ -511,7 +511,15 @@ def test_gateway_200_malformed_body_raises_502_not_fabricated(monkeypatch, body,
     assert exc_info.value.status_code == 502, description
     detail = exc_info.value.detail
     content = body["choices"][0]["message"]["content"]
-    assert repr(content) in detail, description
+    # 로그 위생(node Collector 전 정리): content 원문(모델 출력, 환자 이름이 섞일 수 있다)은
+    # detail 과 job last_error 에 싣지 않는다. 행을 구분하는 type·length 만 남긴다.
+    assert f"type={type(content).__name__}" in detail, description
+    if isinstance(content, str):
+        assert f"length={len(content)}" in detail, description
+    else:
+        assert "length=n/a" in detail, description
+    if content not in (None, ""):
+        assert repr(content) not in detail, description
 
 
 def test_gateway_200_zero_width_space_only_content_raises_502_not_fabricated(monkeypatch):

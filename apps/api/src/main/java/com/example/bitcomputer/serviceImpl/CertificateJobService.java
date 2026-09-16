@@ -77,7 +77,7 @@ public class CertificateJobService {
         rabbitTemplate.convertAndSend(requestQueue, payload);
         BusinessSpan.jobStatus("PENDING");
         BusinessSpan.success();
-        log.info("진단서 job 발행 - jobId={} historyId={}", jobId, historyId);
+        log.info("진단서 job 발행 - jobId={}", jobId);
 
         return CertificateJobStartResponseDTO.builder()
                 .jobId(jobId)

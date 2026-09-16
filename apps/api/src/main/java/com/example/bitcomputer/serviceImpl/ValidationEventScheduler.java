@@ -8,6 +8,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import com.example.bitcomputer.observability.SafeThrowable;
 
 @Slf4j
 @Component
@@ -44,8 +45,8 @@ public class ValidationEventScheduler {
                 validationEventProcessor.process(event);
                 validationOutboxService.markDone(event);
             } catch (Exception e) {
-                log.warn("검증 이벤트 처리 실패 - eventId={} retryCount={} message={}",
-                        event.getId(), event.getRetryCount(), e.getMessage(), e);
+                log.warn("검증 이벤트 처리 실패 - eventId={} retryCount={} err={}",
+                        event.getId(), event.getRetryCount(), SafeThrowable.describe(e));
                 validationOutboxService.markFailed(event, e.getMessage(), maxRetries);
             }
         }

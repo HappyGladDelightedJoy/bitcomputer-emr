@@ -16,6 +16,7 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.util.HashMap;
 import java.util.Map;
+import com.example.bitcomputer.observability.SafeThrowable;
 
 @RestController
 @Slf4j
@@ -40,7 +41,7 @@ public class MainController {
                 "user", metaData.getUserName()
             ));
         } catch (Exception e) {
-            log.error("MySQL connection error", e);
+            log.error("MySQL connection error - {}", SafeThrowable.describe(e));
             status.put("mysql", Map.of(
                 "status", "DOWN",
                 "error", e.getMessage()
@@ -60,7 +61,7 @@ public class MainController {
                 "ping", result
             ));
         } catch (Exception e) {
-            log.error("Redis connection error", e);
+            log.error("Redis connection error - {}", SafeThrowable.describe(e));
             status.put("redis", Map.of(
                 "status", "DOWN",
                 "error", e.getMessage()

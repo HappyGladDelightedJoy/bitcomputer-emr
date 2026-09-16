@@ -15,6 +15,7 @@ import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import com.example.bitcomputer.observability.SafeThrowable;
 
 @Slf4j
 @Service
@@ -49,7 +50,7 @@ public class ValidationOutboxService {
         event.setStatus(ValidationEventStatus.PENDING);
         event.setPayloadJson(toJson(payload));
         ValidationEvent saved = validationEventRepository.save(event);
-        log.info("검증 outbox 이벤트 생성 - eventType={} historyId={}", eventType, history.getId());
+        log.info("검증 outbox 이벤트 생성 - eventType={}", eventType);
         return saved;
     }
 

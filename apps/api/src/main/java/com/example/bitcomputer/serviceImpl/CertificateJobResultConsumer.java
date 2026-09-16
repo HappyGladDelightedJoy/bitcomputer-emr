@@ -19,6 +19,7 @@ import java.time.ZoneId;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import com.example.bitcomputer.observability.SafeThrowable;
 
 /**
  * certificate.document.result 큐 소비. {@link ValidationJobResultConsumer} 와 같은 계약:
@@ -147,7 +148,7 @@ public class CertificateJobResultConsumer {
         try {
             return objectMapper.writeValueAsString(value);
         } catch (JsonProcessingException e) {
-            log.warn("certificate verification 직렬화 실패, verification 없이 저장", e);
+            log.warn("certificate verification 직렬화 실패, verification 없이 저장 - {}", SafeThrowable.describe(e));
             return null;
         }
     }

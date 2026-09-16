@@ -9,6 +9,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
+import com.example.bitcomputer.observability.SafeThrowable;
 
 @Slf4j
 @RestController
@@ -47,7 +48,7 @@ public class CertificateEvaluationController {
             return ResponseEntity.badRequest()
                     .body(Map.of("error", e.getMessage()));
         } catch (Exception e) {
-            log.error("진단서 평가 오류", e);
+            log.error("진단서 평가 오류 - {}", SafeThrowable.describe(e));
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(Map.of("error", "평가 중 오류가 발생했습니다."));
         }

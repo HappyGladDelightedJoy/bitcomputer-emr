@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import traceback
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -107,6 +108,77 @@ class JsonLogFormatter(logging.Formatter):
         return json.dumps(out, ensure_ascii=False)
 
 
+# OTel 이 꺼져 있으면 기존 핸들러는 logging.Formatter 그대로라, exc_info 를 실은 로그의
+# 마지막 줄에 "TypeName: 메시지" 가 그대로 찍힌다. formatException 만 override 해서
+# JsonLogFormatter 의 error.type/error.stack 과 같은 원칙(타입 이름 + 프레임, 메시지 없음)을
+# 적용한다.
+#
+# fmt 문자열만 뽑아 새 logging.Formatter(fmt=...) 로 재생성하지 않는다 - uvicorn 의
+# DefaultFormatter/AccessFormatter 는 formatMessage 를 오버라이드해서 record 사본에
+# levelprefix/client_addr/request_line 같은 필드를 얹은 뒤 자기 자신의 _style 로 포맷한다.
+# fmt 문자열("%(levelprefix)s ...")만 가져와 순정 logging.Formatter 를 새로 만들면 그
+# 필드들을 아무도 채워주지 않아 ValueError('Formatting field not found in record: ...')
+# 가 나고(실측), exc_info 가 실린 레코드에서는 Handler.handleError 가 원래 예외까지
+# 그 traceback 에 실어 stderr 로 흘린다 - 메시지를 빼려던 조치가 되레 새는 경로다.
+# 그래서 기존 포매터 인스턴스를 inner 로 감싸 formatMessage/formatTime/usesTime 을
+# 그대로 위임하고, formatException 만 바꾼다.
+class PlainLogFormatter(logging.Formatter):
+    def __init__(
+        self,
+        inner: Optional[logging.Formatter] = None,
+        fmt: Optional[str] = None,
+        datefmt: Optional[str] = None,
+        style: str = "%",
+    ) -> None:
+        super().__init__(fmt=fmt, datefmt=datefmt, style=style)
+        self._inner = inner
+
+    def usesTime(self) -> bool:
+        if self._inner is not None:
+            return self._inner.usesTime()
+        return super().usesTime()
+
+    def formatTime(self, record: logging.LogRecord, datefmt: Optional[str] = None) -> str:
+        if self._inner is not None:
+            return self._inner.formatTime(record, datefmt)
+        return super().formatTime(record, datefmt)
+
+    def formatMessage(self, record: logging.LogRecord) -> str:
+        if self._inner is not None:
+            return self._inner.formatMessage(record)
+        return super().formatMessage(record)
+
+    def formatException(self, ei) -> str:
+        exc_type = ei[0]
+        type_name = exc_type.__name__ if exc_type is not None else "Exception"
+        frames = "".join(traceback.format_tb(ei[2]))
+        return f"{frames}{type_name}"
+
+
+# uvicorn 의 access 레코드는 args = (client_addr, method, full_path, http_version, status_code)
+# 5-튜플이다. full_path 에 쿼리스트링과 patientId/historyId 같은 숫자·UUID 식별자가
+# 그대로 실려 나간다. 레코드는 버리지 않는다 - 항상 True 를 돌려준다.
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def scrub_path(path: str) -> str:
+    path = path.split("?", 1)[0]
+    segments = path.split("/")
+    scrubbed = ["{id}" if seg.isdigit() or _UUID_RE.match(seg) else seg for seg in segments]
+    return "/".join(scrubbed)
+
+
+class AccessLogHygieneFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5:
+            client_addr, method, full_path, http_version, status_code = args
+            record.args = (client_addr, method, scrub_path(full_path), http_version, status_code)
+        return True
+
+
 # opentelemetry-instrumentation-logging 은 쓰지 않는다. LoggingInstrumentor 가 루트 로거에
 # OTel LoggingHandler 를 붙여 서비스의 logging.basicConfig 를 무력화하고 stdout 로그가
 # 사라진다(0.65b0 실측). 그래서 기존 핸들러의 포매터만 바꾸고, trace_id·span_id 는
@@ -116,6 +188,24 @@ def install_json_logging(logger_names: Iterable[str]) -> None:
     for name in logger_names:
         for handler in logging.getLogger(name or None).handlers:
             handler.setFormatter(formatter)
+
+
+# node Collector 를 켜기 전에도(OTel 이 꺼져 있어도) 적용해야 하는 로그 위생 조치 둘:
+# (a) 기존 핸들러 포매터를 PlainLogFormatter 로 바꿔 예외 메시지를 뺀다 - OTel 이 켜지면
+#     뒤이어 install_json_logging 이 JsonLogFormatter 로 덮어써 결과는 지금과 같다.
+# (b) uvicorn.access 로거에 AccessLogHygieneFilter 를 달아 요청 경로의 쿼리·식별자를 지운다.
+# 두 번 불러도 안전하다 - 이미 PlainLogFormatter/JsonLogFormatter 면 다시 감싸지 않고,
+# 필터도 같은 클래스 인스턴스가 이미 있으면 새로 달지 않는다.
+def install_log_hygiene(logger_names: Iterable[str] = DEFAULT_JSON_LOGGERS) -> None:
+    for name in logger_names:
+        for handler in logging.getLogger(name or None).handlers:
+            existing = handler.formatter
+            if isinstance(existing, (PlainLogFormatter, JsonLogFormatter)):
+                continue
+            handler.setFormatter(PlainLogFormatter(inner=existing))
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, AccessLogHygieneFilter) for f in access_logger.filters):
+        access_logger.addFilter(AccessLogHygieneFilter())
 
 
 # opentelemetry-instrument CLI 대신 코드로 켠다. 차트와 compose 가 command 를 덮어써서
@@ -128,6 +218,9 @@ def setup_observability(
     instrument_httpx: bool = True,
     json_loggers: Iterable[str] = DEFAULT_JSON_LOGGERS,
 ) -> bool:
+    # OTel 스위치와 무관하게 늘 적용한다 - node Collector 를 켜기 전에도 stdout 로그가
+    # 예외 메시지나 요청 경로의 식별자를 실어 나르면 안 된다.
+    install_log_hygiene(json_loggers)
     if not otel_enabled():
         return False
     if not _state["configured"]:

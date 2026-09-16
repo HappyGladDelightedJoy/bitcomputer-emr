@@ -2,6 +2,7 @@ package com.example.bitcomputer.config;
 
 import com.example.bitcomputer.annotation.Audited;
 import com.example.bitcomputer.observability.AuditEvents;
+import com.example.bitcomputer.observability.SafeThrowable;
 import com.example.bitcomputer.service.AuditService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -89,9 +90,9 @@ public class AuditInterceptor implements HandlerInterceptor {
                     context.clientIp(), outcome, context.detail());
         } catch (Exception recordEx) {
             log.error("감사 로그 기록 실패(fail-open, 요청은 계속 진행): actor={}, actorRole={}, "
-                            + "action={}, patientId={}, historyId={}, ip={}, outcome={}, detail={}",
-                    actorUsername, actorRole, context.action(), context.patientId(), context.historyId(),
-                    context.clientIp(), outcome, context.detail(), recordEx);
+                            + "action={}, ip={}, outcome={}, err={}",
+                    actorUsername, actorRole, context.action(),
+                    context.clientIp(), outcome, SafeThrowable.describe(recordEx));
         }
     }
 
