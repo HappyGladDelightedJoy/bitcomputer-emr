@@ -173,7 +173,7 @@ def fetch_top_rx_from_arango(patient_id: Any, *, limit: int = 80) -> list[dict[s
             )
         return rows
     except Exception as exc:
-        _log.warning("Arango top_rx 조회 예외: %s", exc, exc_info=True)
+        _log.warning("Arango top_rx 조회 예외: %s", type(exc).__name__, exc_info=True)
         return []
 
 
@@ -239,7 +239,7 @@ def fetch_special_notes_from_arango(patient_id: Any) -> list[str]:
                 notes.append(str(value))
         return notes
     except Exception as exc:
-        _log.warning("Arango 특이사항 노트 조회 예외: %s", exc, exc_info=True)
+        _log.warning("Arango 특이사항 노트 조회 예외: %s", type(exc).__name__, exc_info=True)
         return []
 
 
@@ -343,7 +343,7 @@ def fetch_cohort_prescriptions_by_diagnosis_codes(
             )
         return list(rows) if rows else []
     except Exception as exc:
-        _log.warning("상병 코호트 AQL 예외: %s", exc, exc_info=True)
+        _log.warning("상병 코호트 AQL 예외: %s", type(exc).__name__, exc_info=True)
         return []
 
 
@@ -632,7 +632,7 @@ def fetch_confidence_scores_by_diagnosis_codes(
         out.sort(key=lambda x: float(x.get("confidence_score") or 0.0), reverse=True)
         return out
     except Exception as exc:
-        _log.warning("confidence_score 계산 예외: %s", exc, exc_info=True)
+        _log.warning("confidence_score 계산 예외: %s", type(exc).__name__, exc_info=True)
         return []
 
 

@@ -304,7 +304,12 @@ def test_gateway_200_malformed_body_raises_502_not_fabricated(monkeypatch, body,
     M3(G7 변이): ``raise ValueError("빈 본문")`` 처럼 ``content!r`` 사유를 빼도
     status_code == 502 만 보는 assert 는 통과했다. 사유가 사라지면 운영자는
     상류가 null/""/모양이 바뀐 것 중 무엇을 돌려줬는지 구분할 수 없다 — 행마다
-    detail 안에 실제 사유가 남아있는지 고정한다."""
+    detail 안에 실제 사유가 남아있는지 고정한다.
+
+    로그 위생(node Collector 전 정리)으로 ``content!r`` 원문 대신 type/length 만
+    남긴다 — content 자체(환자 이름 등 모델 원문)는 이제 detail 에 실리지 않지만,
+    행을 구분하는 type·length 는 여전히 남아 null/빈 문자열/공백/딕셔너리/숫자/
+    리스트를 구분할 수 있다."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=body)
@@ -328,7 +333,11 @@ def test_gateway_200_malformed_body_raises_502_not_fabricated(monkeypatch, body,
         assert "message" in detail, description
     else:
         content = body["choices"][0]["message"]["content"]
-        assert repr(content) in detail, description
+        assert f"type={type(content).__name__}" in detail, description
+        if isinstance(content, str):
+            assert f"length={len(content)}" in detail, description
+        else:
+            assert "length=n/a" in detail, description
 
 
 def test_generate_certificate_real_mode_content_null_does_not_produce_fake_certificate(monkeypatch):

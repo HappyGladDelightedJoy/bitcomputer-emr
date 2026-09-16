@@ -6,6 +6,7 @@ import com.example.bitcomputer.entity.RadiologyReport;
 import com.example.bitcomputer.model.RadiologyAnalysisResponseDTO;
 import com.example.bitcomputer.model.RadiologyReportRequestDTO;
 import com.example.bitcomputer.model.RadiologyReportResponseDTO;
+import com.example.bitcomputer.observability.SafeThrowable;
 import com.example.bitcomputer.service.RadiologyReportService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -76,7 +77,7 @@ public class RadiologyReportServiceImpl implements RadiologyReportService {
         } catch (org.springframework.web.client.HttpClientErrorException e) {
             // HTTP 4xx 오류 (클라이언트 오류)
             String errorBody = e.getResponseBodyAsString();
-            log.error("영상판독 API 클라이언트 오류 (HTTP {}): {}", e.getStatusCode(), errorBody, e);
+            log.error("영상판독 API 클라이언트 오류 (HTTP {}) - {}", e.getStatusCode(), SafeThrowable.describe(e));
             throw new ResponseStatusException(
                     HttpStatus.INTERNAL_SERVER_ERROR,
                     "AI API에서 오류가 발생했습니다 (HTTP " + e.getStatusCode() + "): " +
@@ -85,7 +86,7 @@ public class RadiologyReportServiceImpl implements RadiologyReportService {
         } catch (org.springframework.web.client.HttpServerErrorException e) {
             // HTTP 5xx 오류 (서버 오류)
             String errorBody = e.getResponseBodyAsString();
-            log.error("영상판독 API 서버 오류 (HTTP {}): {}", e.getStatusCode(), errorBody, e);
+            log.error("영상판독 API 서버 오류 (HTTP {}) - {}", e.getStatusCode(), SafeThrowable.describe(e));
             
             // JSON 응답에서 error 필드 추출 시도
             String errorMessage = "AI API 서버 오류";
@@ -113,13 +114,13 @@ public class RadiologyReportServiceImpl implements RadiologyReportService {
                     "AI API 서버 오류 (HTTP " + e.getStatusCode() + "): " + errorMessage
             );
         } catch (org.springframework.web.client.ResourceAccessException e) {
-            log.error("영상판독 API 서버 연결 실패: {}", e.getMessage(), e);
+            log.error("영상판독 API 서버 연결 실패 - {}", SafeThrowable.describe(e));
             throw new ResponseStatusException(
                     HttpStatus.INTERNAL_SERVER_ERROR,
                     "AI API 서버에 연결할 수 없습니다. 영상판독 서버가 실행 중인지 확인하세요: " + e.getMessage()
             );
         } catch (org.springframework.web.client.RestClientException e) {
-            log.error("영상판독 API 통신 오류: {}", e.getMessage(), e);
+            log.error("영상판독 API 통신 오류 - {}", SafeThrowable.describe(e));
             throw new ResponseStatusException(
                     HttpStatus.INTERNAL_SERVER_ERROR,
                     "AI API와 통신 중 오류가 발생했습니다: " + e.getMessage()
@@ -138,7 +139,7 @@ public class RadiologyReportServiceImpl implements RadiologyReportService {
             // 있는데도 이 catch 앞에서 삼켜져 닿지 못했다.
             throw e;
         } catch (Exception e) {
-            log.error("영상 판독 처리 중 예상치 못한 오류 발생: {}", e.getMessage(), e);
+            log.error("영상 판독 처리 중 예상치 못한 오류 발생 - {}", SafeThrowable.describe(e));
             String errorMsg = "영상 판독 처리 중 오류가 발생했습니다: " + e.getMessage();
             if (e.getCause() != null) {
                 errorMsg += " (" + e.getCause().getMessage() + ")";
@@ -193,7 +194,7 @@ public class RadiologyReportServiceImpl implements RadiologyReportService {
 
     private AnalysisResult callFlaskRadiology(RadiologyReportRequestDTO request) {
         String url = aiApiBaseUrl + flaskRadiologyPath;
-        log.info("Flask 영상판독 API 호출 시작 - URL: {}, 이미지 경로: {}", url, request.getDetailImageAddress());
+        log.info("Flask 영상판독 API 호출 시작 - URL: {}", url);
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
@@ -246,7 +247,7 @@ public class RadiologyReportServiceImpl implements RadiologyReportService {
         try {
             return objectMapper.writeValueAsString(predictedDiseases != null ? predictedDiseases : List.of());
         } catch (JsonProcessingException e) {
-            log.warn("영상판독 predictedDiseases 직렬화 실패", e);
+            log.warn("영상판독 predictedDiseases 직렬화 실패 - {}", SafeThrowable.describe(e));
             return "[]";
         }
     }
@@ -291,7 +292,7 @@ public class RadiologyReportServiceImpl implements RadiologyReportService {
         
         report.setDetailImageAddress(imagePath);
         radiologyReportRepository.save(report);
-        log.info("이미지 경로 업데이트됨 - radiologyRequestId: {}, imagePath: {}", radiologyRequestId, imagePath);
+        log.info("이미지 경로 업데이트됨 - radiologyRequestId: {}", radiologyRequestId);
     }
 
 }

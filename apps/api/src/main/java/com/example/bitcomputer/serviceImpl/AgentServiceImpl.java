@@ -20,6 +20,7 @@ import com.example.bitcomputer.model.SavePrescriptionFeedbackRequestDTO;
 import com.example.bitcomputer.model.ValidationJobStartResponseDTO;
 import com.example.bitcomputer.observability.AuditEvents;
 import com.example.bitcomputer.observability.BusinessSpan;
+import com.example.bitcomputer.observability.SafeThrowable;
 import com.example.bitcomputer.service.AgentService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -115,7 +116,7 @@ public class AgentServiceImpl implements AgentService {
         rabbitTemplate.convertAndSend(validationRequestQueue, payload);
         BusinessSpan.jobStatus("PENDING");
         BusinessSpan.success();
-        log.info("AI 처방 추천/검증 job 발행 - jobId={} historyId={}", jobId, currentHistory.getId());
+        log.info("AI 처방 추천/검증 job 발행 - jobId={}", jobId);
 
         return ValidationJobStartResponseDTO.builder()
                 .jobId(jobId)
@@ -312,10 +313,9 @@ public class AgentServiceImpl implements AgentService {
             prescriptionAgentClient.saveFeedbackToGraph(request);
         } catch (Exception e) {
             // MySQL 저장 성공은 유지하고, 그래프 적재 실패는 경고로 남긴다.
-            log.warn("Arango 처방 피드백 저장 실패: historyId={}, err={}", request.getHistoryId(), e.getMessage());
+            log.warn("Arango 처방 피드백 저장 실패: err={}", SafeThrowable.describe(e));
         }
-        log.info("처방 피드백 저장: historyId={}, accepted={}, rejected={}, missed={}",
-                request.getHistoryId(),
+        log.info("처방 피드백 저장: accepted={}, rejected={}, missed={}",
                 entities.stream().filter(e -> "accepted".equals(e.getStatus())).count(),
                 entities.stream().filter(e -> "rejected".equals(e.getStatus())).count(),
                 entities.stream().filter(e -> "missed".equals(e.getStatus())).count());

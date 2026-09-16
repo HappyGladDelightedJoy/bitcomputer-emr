@@ -116,7 +116,7 @@ def handle_delivery(
         except Exception as exc:  # noqa: BLE001
             span.set_attributes({"emr.job.stage": "parse", "emr.job.result": "FAILED"})
             observability.mark_error(span, exc)
-            logger.error("certificate job 본문 파싱 실패 - %s: %s", type(exc).__name__, exc)
+            logger.error("certificate job 본문 파싱 실패 - %s", type(exc).__name__)
             _publish(channel, result_queue, {"jobId": job_id, "status": "FAILED", "error": f"본문 파싱 실패: {exc}"})
             channel.basic_ack(delivery_tag=method.delivery_tag)
             return
@@ -183,7 +183,7 @@ def _consume_forever() -> None:
             logger.info("certificate worker started - queue=%s", request_queue)
             channel.start_consuming()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("certificate worker connection failed, retrying: %s", exc)
+            logger.warning("certificate worker connection failed, retrying: %s", type(exc).__name__)
             time.sleep(5)
 
 

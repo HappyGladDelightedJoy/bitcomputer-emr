@@ -21,6 +21,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 import java.util.Map;
+import com.example.bitcomputer.observability.SafeThrowable;
 
 @Slf4j
 @RestController
@@ -47,7 +48,7 @@ public class AgentDocumentController {
         } catch (jakarta.persistence.EntityNotFoundException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
         } catch (Exception e) {
-            log.error("환자 상세 조회 오류", e);
+            log.error("환자 상세 조회 오류 - {}", SafeThrowable.describe(e));
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
     }
@@ -63,7 +64,7 @@ public class AgentDocumentController {
         } catch (jakarta.persistence.EntityNotFoundException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
         } catch (Exception e) {
-            log.error("과거처방 조회 오류", e);
+            log.error("과거처방 조회 오류 - {}", SafeThrowable.describe(e));
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
     }
@@ -87,7 +88,7 @@ public class AgentDocumentController {
                     patientName, patientNumber, department, doctorName, startDate, endDate);
             return ResponseEntity.ok(result);
         } catch (Exception e) {
-            log.error("진단서 목록 조회 오류", e);
+            log.error("진단서 목록 조회 오류 - {}", SafeThrowable.describe(e));
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
     }
@@ -117,11 +118,11 @@ public class AgentDocumentController {
 
             return ResponseEntity.status(HttpStatus.ACCEPTED).body(response);
         } catch (jakarta.persistence.EntityNotFoundException e) {
-            log.warn("진단서 생성 - 대상 없음: {}", e.getMessage());
+            log.warn("진단서 생성 - 대상 없음 - {}", SafeThrowable.describe(e));
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
                     .body(Map.of("error", e.getMessage()));
         } catch (Exception e) {
-            log.error("진단서 생성 오류", e);
+            log.error("진단서 생성 오류 - {}", SafeThrowable.describe(e));
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(Map.of("error", "진단서 생성 중 오류가 발생했습니다."));
         }
@@ -155,7 +156,7 @@ public class AgentDocumentController {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                     .body(Map.of("error", e.getMessage()));
         } catch (Exception e) {
-            log.error("진단서 테스트 생성 오류", e);
+            log.error("진단서 테스트 생성 오류 - {}", SafeThrowable.describe(e));
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(Map.of("error", "진단서 테스트 생성 중 오류가 발생했습니다."));
         }
@@ -195,7 +196,7 @@ public class AgentDocumentController {
                     "accessToken", accessToken,
                     "refreshToken", refreshToken));
         } catch (Exception e) {
-            log.error("진단서 저장 오류", e);
+            log.error("진단서 저장 오류 - {}", SafeThrowable.describe(e));
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(Map.of("error", "진단서 저장 중 오류가 발생했습니다."));
         }

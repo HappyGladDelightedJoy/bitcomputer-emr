@@ -28,6 +28,7 @@ import java.time.Period;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.stream.Collectors;
+import com.example.bitcomputer.observability.SafeThrowable;
 
 @Slf4j
 @Service
@@ -406,7 +407,7 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
 
         medicalCertificateRepository.save(record);
         BusinessSpan.success();
-        log.info("진단서 저장 완료 - historyId: {}, feedbackType: {}", historyId, feedbackType);
+        log.info("진단서 저장 완료 - feedbackType: {}", feedbackType);
     }
 
     static String buildDefaultCertificateTemplate(CertificateAgentRequest req) {
@@ -486,7 +487,7 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
             pdfFile.transferTo(dest);
             return certificateStoragePath + "/" + historyId + "/" + filename;
         } catch (IOException e) {
-            log.error("PDF 파일 저장 실패 - historyId: {}", historyId, e);
+            log.error("PDF 파일 저장 실패 - {}", SafeThrowable.describe(e));
             return null;
         }
     }

@@ -397,7 +397,7 @@ def _invoke_gateway_json(system_prompt: str, user_prompt: str, model: str) -> st
             # zero-width 문자만 있는 content 도 blank 판정 전에 걸러낸다.
             if not isinstance(content, str) or not _strip_zero_width(content).strip():
                 raise ValueError(
-                    f"게이트웨이가 빈 본문을 돌려주었습니다: content={repr(content)[:200]}"
+                    f"게이트웨이가 빈 본문을 돌려주었습니다: type={type(content).__name__} length={len(content) if isinstance(content, str) else 'n/a'}"
                 )
             return content.strip()
     except httpx.HTTPStatusError as exc:
@@ -549,7 +549,7 @@ def recommend(
                 rowCount=len(confidence_rows or []),
             )
         except Exception as exc:
-            logger.warning("confidence_score 계산 실패: %s", exc)
+            logger.warning("confidence_score 계산 실패: %s", type(exc).__name__)
             trace_tool(
                 "confidence_scores",
                 True,
@@ -570,7 +570,7 @@ def recommend(
                 req.patient_id, limit=req.arango_top_rx_limit
             )
         except Exception as exc:  # Arango 연결/AQL 실패는 500 이 아니라 경고 후 원본 유지
-            logger.warning("Arango top_rx 조회 실패: %s", exc)
+            logger.warning("Arango top_rx 조회 실패: %s", type(exc).__name__)
             rows = []
             trace_tool(
                 "top_rx_from_arango",

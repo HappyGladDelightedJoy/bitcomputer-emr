@@ -238,7 +238,9 @@ def _invoke_gateway_text(
                 # 실을 경우 502 detail·로그가 무한정 커진다 — 형제 분기인
                 # HTTPStatusError 의 body[:500] 과 같은 정신으로 잘라낸다.
                 raise ValueError(
-                    f"게이트웨이가 빈 본문을 돌려주었습니다: content={repr(content)[:200]}"
+                    "게이트웨이가 빈 본문을 돌려주었습니다: "
+                    f"type={type(content).__name__} "
+                    f"length={len(content) if isinstance(content, str) else 'n/a'}"
                 )
             return content.strip()
     except httpx.HTTPStatusError as exc:
@@ -426,7 +428,7 @@ def run_certificate_generation(
         diagnoses=[d.model_dump() for d in req.diagnoses],
         certificate_type=req.certificate_type,
     )
-    logger.info("진단서 생성 요청 - history_id=%d, type=%s", req.history_id, req.certificate_type)
+    logger.info("진단서 생성 요청 - type=%s", req.certificate_type)
 
     # 스팬에는 단계·유형·상태만 싣는다. 환자 이름·증상·소견 문장은 싣지 않는다.
     with start_span("certificate.generate", attributes={
@@ -447,7 +449,7 @@ def run_certificate_generation(
 
     remaining = _remaining()
     nli_budget = None if remaining is None else max(0.0, min(NLI_TIMEOUT_SECONDS, remaining))
-    logger.info("진단서 생성 완료 - history_id=%d, length=%d", req.history_id, len(certificate))
+    logger.info("진단서 생성 완료 - length=%d", len(certificate))
     with start_span("certificate.verify", attributes={"emr.job.stage": "verify"}) as verify_span:
         verification = _safe_verify_certificate(req, certificate, nli_budget_seconds=nli_budget)
         verify_span.set_attribute("verification.status", str((verification or {}).get("status") or "unknown"))

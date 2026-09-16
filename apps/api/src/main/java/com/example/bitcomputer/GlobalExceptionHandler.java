@@ -1,5 +1,6 @@
 package com.example.bitcomputer;
 
+import com.example.bitcomputer.observability.SafeThrowable;
 import jakarta.persistence.EntityNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -86,7 +87,7 @@ public class GlobalExceptionHandler {
     // 일반 메시지만 내려준다.
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public ResponseEntity<String> handleMethodArgumentTypeMismatch(MethodArgumentTypeMismatchException ex) {
-        log.warn("요청 파라미터 타입 불일치", ex);
+        log.warn("요청 파라미터 타입 불일치 - {}", SafeThrowable.describe(ex));
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("요청 파라미터 형식이 올바르지 않습니다.");
     }
 
@@ -101,7 +102,7 @@ public class GlobalExceptionHandler {
     // 메시지만 내려준다.
     @ExceptionHandler(RuntimeException.class)
     public ResponseEntity<String> handleRuntimeException(RuntimeException ex) {
-        log.error("처리되지 않은 RuntimeException", ex);
+        log.error("처리되지 않은 RuntimeException - {}", SafeThrowable.describe(ex));
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(GENERIC_ERROR_MESSAGE);
     }
 
@@ -109,7 +110,7 @@ public class GlobalExceptionHandler {
     // 무엇이 올라오든(체크 예외 포함) 내부 정보가 노출될 수 있다.
     @ExceptionHandler(Exception.class)
     public ResponseEntity<String> handleGeneralException(Exception ex) {
-        log.error("처리되지 않은 예외", ex);
+        log.error("처리되지 않은 예외 - {}", SafeThrowable.describe(ex));
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(GENERIC_ERROR_MESSAGE);
     }
 

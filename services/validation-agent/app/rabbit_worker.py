@@ -136,7 +136,7 @@ def handle_delivery(
             # 또 실패하는 무한 루프가 된다. 여기서 정직하게 실패로 보고하고 ack 한다.
             span.set_attributes({"emr.job.stage": "parse", "emr.job.result": "FAILED"})
             observability.mark_error(span, exc)
-            logger.error("RabbitMQ 메시지 본문 파싱 실패 - %s: %s", type(exc).__name__, exc)
+            logger.error("RabbitMQ 메시지 본문 파싱 실패 - %s", type(exc).__name__)
             _publish(channel, result_queue, {
                 "jobId": job_id, "status": "FAILED", "error": f"본문 파싱 실패: {exc}",
             })
@@ -210,7 +210,7 @@ def _consume_forever() -> None:
             logger.info("RabbitMQ validation worker started - queue=%s", request_queue)
             channel.start_consuming()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("RabbitMQ worker connection failed, retrying: %s", exc)
+            logger.warning("RabbitMQ worker connection failed, retrying: %s", type(exc).__name__)
             time.sleep(5)
 
 
