@@ -25,7 +25,8 @@ import static org.mockito.Mockito.when;
  */
 class TokenBlacklistServiceTest {
 
-    // sub 에 patient_id 가 든 대기 토큰 모양. 서명은 가짜다.
+    // sub 에 patient_id 가 든 대기 토큰 모양. 서명 자리는 'signature' 를 base64 로 적은 것이라 가짜다.
+    // 이 값을 바꾸면 .gitleaks.toml 의 allowlist 정규식도 같이 바꾼다.
     private static final String TOKEN = "eyJhbGciOiJIUzUxMiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl";
     // printf '%s' "$TOKEN" | sha256sum
     private static final String HASHED_KEY =

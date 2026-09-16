@@ -3,7 +3,7 @@ title = "BitComputer gitleaks config"
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "예시 파일과 테스트 픽스처는 검사에서 제외한다"
 paths = [
   '''infra/\.env\.example''',
@@ -14,4 +14,19 @@ paths = [
   # application-test.properties 의 테스트용 jwt.secret 값을 그대로 인용한
   # 설계 문서. 실제 값이 아니다.
   '''Docs/superpowers/plans/2026-08-26-phase-a-foundation\.md''',
+]
+
+# TokenBlacklistServiceTest 가 쓰는 JWT 모양 샘플 한 개. 헤더는 {"alg":"HS512"},
+# 페이로드는 {"sub":"1234"}, 서명 자리는 'signature' 를 base64 로 적은 것이라
+# 어떤 키로도 검증되지 않는다. 파일이나 규칙 전체가 아니라 이 문자열 하나만
+# 빼서, 같은 파일에 진짜 비밀값이 들어오면 그대로 걸리게 둔다.
+#
+# 규칙이 둘인 이유: 같은 문자열을 jwt 와 generic-api-key 가 모두 잡는다.
+# 보고서에는 더 구체적인 jwt 하나만 나오지만, jwt 만 빼면 그 뒤에 가려져 있던
+# generic-api-key 가 같은 줄에서 다시 걸린다.
+[[allowlists]]
+description = "TokenBlacklistServiceTest 의 가짜 JWT 샘플 상수"
+targetRules = ["jwt", "generic-api-key"]
+regexes = [
+  '''^eyJhbGciOiJIUzUxMiJ9\.eyJzdWIiOiIxMjM0In0\.c2lnbmF0dXJl$''',
 ]
