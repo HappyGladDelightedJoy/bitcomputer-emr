@@ -1,20 +1,31 @@
-# 셸 스크립트는 반드시 LF 로 체크아웃한다.
+# Windows 체크아웃이 core.autocrlf=true 로 텍스트 파일을 CRLF 로 받으면, 파일 내용이
+# 그대로 들어가는 자원(Dockerfile 로 COPY 되는 셸 스크립트, 설정 파일, 시드 데이터)에
+# \r 이 섞인다. 로컬에서 만든 이미지는 잘 돌고, 레포를 새로 받아 빌드한 사람에게서만
+# 깨진다. infra 에서는 로컬 apply 한 Bastion 의 user_data 에 CRLF 가 박혀 리눅스 CI 의
+# plan 이 교체를 요구하는 일이 실제로 있었다 (2026-09-16, bitcomputer-infra#63).
 #
-# Windows 에서 작업하면 git 이 CRLF 로 바꿔 주는데, 그 파일이 도커 이미지에
-# 들어가면 리눅스에서 실행되지 않는다:
+# 그래서 모든 텍스트 파일을 LF 로 고정한다. 작업 트리도 LF 로 체크아웃되며
+# core.autocrlf 설정과 무관하게 적용된다. 아래 개별 규칙은 이 기본값의 예외거나
+# 의도를 남기려는 명시다. 하위 디렉터리의 .gitattributes 가 있으면 그쪽이 우선한다.
+* text=auto eol=lf
+
+# 셸 스크립트·Dockerfile·엔트리포인트는 위 기본값으로도 LF 지만, 도커 이미지에
+# 들어가 리눅스에서 실행되는 파일이라 따로 적어 둔다. CRLF 면 이렇게 죽는다:
 #
 #   /usr/bin/env: 'bash\r': No such file or directory
-#
-# 증상이 고약하다. 로컬에서 만든 이미지는 잘 돌고, 레포를 새로 받아 빌드한
-# 사람에게서만 깨진다.
 *.sh text eol=lf
-
-# Dockerfile 과 엔트리포인트 계열도 같은 이유로 LF 로 고정한다.
 Dockerfile text eol=lf
 *.Dockerfile text eol=lf
 entrypoint* text eol=lf
 
-# 의료 영상은 바이너리다. 줄바꿈 변환이 닿으면 파일이 깨진다.
+# 바이너리는 줄바꿈 변환이 닿으면 파일이 깨진다. text=auto 가 대부분 알아서 걸러
+# 주지만 의료 영상·마스크·문서·아카이브는 명시한다.
 *.jpg binary
+*.jpeg binary
 *.png binary
+*.ico binary
+*.npy binary
+*.pdf binary
+*.xls binary
 *.xlsx binary
+*.jar binary
