@@ -7,6 +7,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 fail=0
 while IFS=$'\t' read -r path sha url; do
+  # Windows 체크아웃(autocrlf)에서는 줄 끝에 CR 이 남아 URL 이 깨진다.
+  path="${path%$'\r'}"; sha="${sha%$'\r'}"; url="${url%$'\r'}"
   case "$path" in ''|\#*) continue ;; esac
 
   dest="$ROOT/$path"

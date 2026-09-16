@@ -21,6 +21,13 @@ COPY requirements.txt /app/AI_BackEnd/requirements.txt
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel  && pip install --no-cache-dir -r requirements.txt
 
 COPY . /app/AI_BackEnd
+
+# 가중치가 빠진 이미지는 겉으로 멀쩡히 뜨고 추론만 Mock 으로 떨어진다. 빌드에서 막는다.
+# 로컬에서 빌드하려면 먼저 scripts/fetch-models.sh 로 가중치를 받는다.
+RUN test -f /app/AI_BackEnd/squid_exp1_256_mask/model.pth \
+ && test -f /app/AI_BackEnd/squid_exp1_256_mask/discriminator.pth \
+ && test -f /app/AI_BackEnd/utils/CheXmask-Database-main/Weights/SegmentationModel/bestMSE.pt \
+ || (echo "model weights missing from the build context; run scripts/fetch-models.sh" >&2; exit 1)
 RUN mkdir -p /app/Back-End/BitComputer/images
 
 EXPOSE 5000
