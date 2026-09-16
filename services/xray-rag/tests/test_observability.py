@@ -114,12 +114,12 @@ def test_json_log_keys_inside_and_outside_span(memory_tracing):
     formatter = observability.JsonLogFormatter()
 
     outside = json.loads(formatter.format(_record("outside")))
-    assert set(outside) == {"timestamp", "level", "logger", "message"}
+    assert set(outside) == {"timestamp", "level", "logger", "message", "diagnostic"}
     assert outside["timestamp"].endswith("Z")
 
     with observability.start_span("job"):
         inside = json.loads(formatter.format(_record("inside")))
-    assert set(inside) == {"timestamp", "level", "logger", "message", "trace_id", "span_id"}
+    assert set(inside) == {"timestamp", "level", "logger", "message", "trace_id", "span_id", "diagnostic"}
 
     span = memory_tracing.get_finished_spans()[0]
     assert inside["trace_id"] == format(span.context.trace_id, "032x")

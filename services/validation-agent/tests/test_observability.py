@@ -148,7 +148,7 @@ def test_json_log_keys_inside_and_outside_span(memory_tracing):
     record = logging.LogRecord("validation_agent", logging.INFO, __file__, 1, "job %s", ("done",), None)
 
     outside = json.loads(formatter.format(record))
-    assert set(outside) == {"timestamp", "level", "logger", "message"}
+    assert set(outside) == {"timestamp", "level", "logger", "message", "diagnostic"}
     assert outside["message"] == "job done"
     assert outside["level"] == "INFO"
     assert outside["logger"] == "validation_agent"
@@ -156,7 +156,7 @@ def test_json_log_keys_inside_and_outside_span(memory_tracing):
 
     with observability.start_span("job") as span:
         inside = json.loads(formatter.format(record))
-    assert set(inside) == {"timestamp", "level", "logger", "message", "trace_id", "span_id"}
+    assert set(inside) == {"timestamp", "level", "logger", "message", "trace_id", "span_id", "diagnostic"}
     assert inside["trace_id"] == format(span.get_span_context().trace_id, "032x")
     assert inside["span_id"] == format(span.get_span_context().span_id, "016x")
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import copy
 import os
 import re
 import traceback
@@ -42,6 +43,98 @@ _KINDS = {
 }
 
 _state: Dict[str, Any] = {"configured": False, "provider": None}
+
+# 원문 메시지/예외와 별개인 외부 전송 계약. 자유 텍스트를 여기에 옮기지 않는다.
+DIAGNOSTIC_SCHEMA = "emr.diagnostic.v1"
+DIAGNOSTIC_CODES = frozenset({
+    "APP_LOG", "EXCEPTION", "JOB_FAILED", "JOB_COMPLETED", "JOB_STARTED",
+    "MQ_PAYLOAD_INVALID", "MQ_CONNECTION_RETRY", "MQ_PUBLISH_FAILED",
+    "UPSTREAM_FAILED", "UPSTREAM_TIMEOUT", "UPSTREAM_CONNECTION_FAILED",
+    "UPSTREAM_RATE_LIMITED", "UPSTREAM_AUTH_FAILED", "CONFIGURATION_FAILED",
+})
+_TOKEN = re.compile(r"[A-Za-z_$][A-Za-z0-9_.$<>-]{0,199}")
+_FILE = re.compile(r"[A-Za-z0-9_.-]{1,120}\.(?:py|java|js|ts)")
+_JOB_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+
+def _safe_name(value: str, pattern=_TOKEN) -> str:
+    return value if pattern.fullmatch(value or "") else "unknown"
+
+
+def safe_exception(exc: BaseException) -> Dict[str, Any]:
+    """메시지, locals, 소스 줄, 절대 경로 없이 타입·프레임·cause만 보존한다."""
+    lines = []
+    seen = set()
+    current = exc
+    while current is not None and id(current) not in seen and len(seen) < 8:
+        seen.add(id(current))
+        if len(seen) > 1:
+            lines.append("Caused by:")
+        lines.append("Traceback (most recent call last):")
+        for frame, lineno in list(traceback.walk_tb(current.__traceback__))[-16:]:
+            # format_tb/extract_tb 는 소스 줄까지 읽어 문자열 리터럴을 유출할 수 있다.
+            filename = _safe_name(frame.f_code.co_filename.replace("\\", "/").rsplit("/", 1)[-1], _FILE)
+            function = _safe_name(frame.f_code.co_name)
+            lines.append(f'  File "{filename}", line {lineno}, in {function}')
+        lines.append(_safe_name(type(current).__name__))
+        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+    return {"error_type": _safe_name(type(exc).__name__), "stack": "\n".join(lines)[:8192]}
+
+
+class _Diagnostic:
+    def __init__(self, code: str, exception: Optional[BaseException], context: Mapping[str, Any]):
+        self.fields: Dict[str, Any] = {"code": code if code in DIAGNOSTIC_CODES else "APP_LOG"}
+        if exception is not None:
+            self.fields.update(safe_exception(exception))
+        enums = {
+            "stage": {"parse", "run", "publish", "connect", "consume_result", "save", "startup", "upstream"},
+            "dependency": {"mq", "rds", "redis", "storage", "llm", "arango", "application"},
+        }
+        for key, allowed in enums.items():
+            if isinstance(context.get(key), str) and context[key] in allowed:
+                self.fields[key] = context[key]
+        # 제공자 코드는 upstream.py가 닫힌 목록으로 검증한다. 임의 extra/JSON은 여기 오지 않는다.
+        provider_code = context.get("provider_code")
+        if isinstance(provider_code, str) and re.fullmatch(r"[A-Za-z]{1,64}Exception", provider_code):
+            self.fields["provider_code"] = provider_code
+        job_id = context.get("job_id")
+        if isinstance(job_id, str) and _JOB_ID.fullmatch(job_id):
+            self.fields["job_id"] = job_id.lower()
+        for key in ("attempt", "retry_count", "retry_delay_ms", "elapsed_ms", "http_status"):
+            value = context.get(key)
+            if (type(value) is int or (key == "elapsed_ms" and type(value) is float)) and 0 <= value <= 1e9:
+                if key != "http_status" or 100 <= value <= 599:
+                    self.fields[key] = value
+
+
+def diagnostic(logger: logging.Logger, code: str, *, level: int = logging.INFO,
+               exception: Optional[BaseException] = None, **context: Any) -> None:
+    detail = _Diagnostic(code, exception, context)
+    # SDK가 꺼진 평문 로그에서도 안전한 타입/단계/작업 ID를 잃지 않는다.
+    logger.log(level, "EMR %s", json.dumps(detail.fields, ensure_ascii=False),
+               extra={"_emr_diagnostic": detail}, stacklevel=2)
+
+
+def diagnostic_extra(code: str, *, exception: Optional[BaseException] = None, **context: Any) -> Dict[str, Any]:
+    """기존 계측 로그 한 건에 진단 계약을 붙인다. 로그 수/레벨은 바꾸지 않는다."""
+    return {"_emr_diagnostic": _Diagnostic(code, exception, context)}
+
+
+def _record_diagnostic(record: logging.LogRecord) -> Dict[str, Any]:
+    detail = getattr(record, "_emr_diagnostic", None)
+    fields = dict(detail.fields) if isinstance(detail, _Diagnostic) else {"code": "APP_LOG"}
+    if record.exc_info and isinstance(record.exc_info[1], BaseException):
+        fields.update(safe_exception(record.exc_info[1]))
+        fields.setdefault("code", "EXCEPTION")
+        if fields["code"] == "APP_LOG":
+            fields["code"] = "EXCEPTION"
+    fields.update({
+        "schema": DIAGNOSTIC_SCHEMA,
+        "code_file": _safe_name(record.pathname.replace("\\", "/").rsplit("/", 1)[-1], _FILE),
+        "code_function": _safe_name(record.funcName),
+        "code_line": max(0, record.lineno),
+    })
+    return fields
 
 
 def otel_enabled() -> bool:
@@ -95,6 +188,8 @@ class JsonLogFormatter(logging.Formatter):
         )
         out["level"] = record.levelname
         out["logger"] = record.name
+        # 메시지가 JSON이어도 그 안의 diagnostic 객체는 신뢰하지 않는다.
+        out["diagnostic"] = _record_diagnostic(record)
         if message is not None:
             out["message"] = message
         span_context = trace.get_current_span().get_span_context()
@@ -104,7 +199,7 @@ class JsonLogFormatter(logging.Formatter):
         if record.exc_info and record.exc_info[0] is not None:
             # 예외 메시지는 싣지 않는다(mark_error 주석). 타입과 프레임만 남긴다.
             out["error.type"] = record.exc_info[0].__name__
-            out["error.stack"] = "".join(traceback.format_tb(record.exc_info[2]))
+            out["error.stack"] = out["diagnostic"]["stack"]
         return json.dumps(out, ensure_ascii=False)
 
 
@@ -133,6 +228,13 @@ class PlainLogFormatter(logging.Formatter):
         super().__init__(fmt=fmt, datefmt=datefmt, style=style)
         self._inner = inner
 
+    def format(self, record: logging.LogRecord) -> str:
+        safe_record = copy.copy(record)
+        # 다른 핸들러가 캐시한 원문 예외도 재사용하지 않는다.
+        safe_record.exc_text = None
+        safe_record.stack_info = None
+        return super().format(safe_record)
+
     def usesTime(self) -> bool:
         if self._inner is not None:
             return self._inner.usesTime()
@@ -149,10 +251,7 @@ class PlainLogFormatter(logging.Formatter):
         return super().formatMessage(record)
 
     def formatException(self, ei) -> str:
-        exc_type = ei[0]
-        type_name = exc_type.__name__ if exc_type is not None else "Exception"
-        frames = "".join(traceback.format_tb(ei[2]))
-        return f"{frames}{type_name}"
+        return safe_exception(ei[1])["stack"] if isinstance(ei[1], BaseException) else "Exception"
 
 
 # uvicorn 의 access 레코드는 args = (client_addr, method, full_path, http_version, status_code)

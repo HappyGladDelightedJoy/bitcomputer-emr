@@ -19,17 +19,44 @@ from app.providers.base import UpstreamRequest
 # 4xx(429 제외)는 요청 자체가 잘못된 것이라 재시도해도 같다.
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 
+# 제공자 본문/메시지 대신 공개된 오류 타입만 보존한다. 임의의 error.code도 보내지 않는다.
+SAFE_PROVIDER_ERRORS = frozenset({
+    "AccessDeniedException", "InternalServerException", "ModelErrorException",
+    "ModelNotReadyException", "ModelTimeoutException", "ResourceNotFoundException",
+    "ServiceQuotaExceededException", "ServiceUnavailableException", "ThrottlingException",
+    "ValidationException",
+})
+
+
+def provider_error_code(response: httpx.Response) -> str | None:
+    candidate = response.headers.get("x-amzn-errortype", "").split(":", 1)[0]
+    if candidate in SAFE_PROVIDER_ERRORS:
+        return candidate
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    if isinstance(body, dict):
+        candidate = body.get("__type") or body.get("code")
+        if isinstance(candidate, str):
+            candidate = candidate.rsplit("#", 1)[-1]
+            return candidate if candidate in SAFE_PROVIDER_ERRORS else None
+    return None
+
 SleepFn = Callable[[float], Awaitable[None]]
 
 
 class UpstreamError(Exception):
     """상류 호출이 최종 실패했다."""
 
-    def __init__(self, *, status: int | None, detail: str, attempts: int) -> None:
+    def __init__(self, *, status: int | None, detail: str, attempts: int,
+                 reason_code: str = "UPSTREAM_FAILED", provider_code: str | None = None) -> None:
         super().__init__(detail)
         self.status = status
         self.detail = detail
         self.attempts = attempts
+        self.reason_code = reason_code
+        self.provider_code = provider_code if provider_code in SAFE_PROVIDER_ERRORS else None
 
 
 def _backoff_seconds(attempt: int) -> float:
@@ -56,6 +83,8 @@ async def call_upstream(
     attempts = 0
     last_status: int | None = None
     last_detail = ""
+    last_reason = "UPSTREAM_FAILED"
+    last_provider_code = None
 
     while True:
         attempts += 1
@@ -74,7 +103,9 @@ async def call_upstream(
                 )
         except httpx.HTTPError as exc:
             last_status = None
+            last_provider_code = None
             last_detail = f"connection error: {type(exc).__name__}"
+            last_reason = "UPSTREAM_TIMEOUT" if isinstance(exc, httpx.TimeoutException) else "UPSTREAM_CONNECTION_FAILED"
         else:
             if response.status_code < 400:
                 try:
@@ -93,10 +124,15 @@ async def call_upstream(
                         attempts=attempts,
                     ) from exc
             last_status = response.status_code
+            last_provider_code = provider_error_code(response)
             last_detail = f"upstream returned {response.status_code}: {response.text[:300]}"
+            last_reason = ("UPSTREAM_RATE_LIMITED" if last_status == 429 else
+                           "UPSTREAM_AUTH_FAILED" if last_status in (401, 403) else "UPSTREAM_FAILED")
             if response.status_code not in RETRYABLE_STATUS:
-                raise UpstreamError(status=last_status, detail=last_detail, attempts=attempts)
+                raise UpstreamError(status=last_status, detail=last_detail, attempts=attempts,
+                                    reason_code=last_reason, provider_code=last_provider_code)
 
         if attempts > max_retries:
-            raise UpstreamError(status=last_status, detail=last_detail, attempts=attempts)
+            raise UpstreamError(status=last_status, detail=last_detail, attempts=attempts,
+                                reason_code=last_reason, provider_code=last_provider_code)
         await sleep(_backoff_seconds(attempts))

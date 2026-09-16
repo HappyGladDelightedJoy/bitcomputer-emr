@@ -110,12 +110,12 @@ def test_json_log_keys_inside_and_outside_span(memory_tracing):
     formatter = observability.JsonLogFormatter()
 
     outside = json.loads(formatter.format(_record("outside")))
-    assert set(outside) == {"timestamp", "level", "logger", "message"}
+    assert set(outside) == {"timestamp", "level", "logger", "message", "diagnostic"}
     assert outside["timestamp"].endswith("Z")
 
     with observability.start_span("job"):
         inside = json.loads(formatter.format(_record("inside")))
-    assert set(inside) == {"timestamp", "level", "logger", "message", "trace_id", "span_id"}
+    assert set(inside) == {"timestamp", "level", "logger", "message", "trace_id", "span_id", "diagnostic"}
 
     span = memory_tracing.get_finished_spans()[0]
     assert inside["trace_id"] == format(span.context.trace_id, "032x")
@@ -283,7 +283,7 @@ def test_observability_copy_matches_siblings():
 # ── llm-gateway: 상류 스팬과 계측 레코드 속성 ─────────────────────
 
 
-def test_upstream_span_marks_failure_type_without_secrets(memory_tracing, monkeypatch):
+def test_upstream_span_marks_failure_type_without_secrets(memory_tracing, monkeypatch, caplog):
     # factories 의 api_key 가 'super-secret-key' 다. 상류가 그 키를 본문에 되돌려 줘도
     # 스팬에는 실리지 않아야 한다(상류 본문은 failureDetail 로만 간다).
     settings = make_settings()
@@ -302,6 +302,12 @@ def test_upstream_span_marks_failure_type_without_secrets(memory_tracing, monkey
     with TestClient(main.app) as client:
         response = client.post("/v1/chat/completions", json={"model": "m", "messages": []})
     assert response.status_code == 502
+    record = next(r for r in caplog.records if r.name == "llm-gateway" and hasattr(r, "_emr_diagnostic"))
+    safe = json.loads(observability.JsonLogFormatter().format(record))["diagnostic"]
+    assert safe["code"] == "UPSTREAM_AUTH_FAILED"
+    assert safe["http_status"] == 401
+    assert safe["attempt"] == 1
+    assert "super-secret-key" not in json.dumps(safe)
 
     spans = memory_tracing.get_finished_spans()
     upstream = [span for span in spans if span.name == "llm.upstream"]

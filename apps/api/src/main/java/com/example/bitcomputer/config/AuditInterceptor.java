@@ -2,7 +2,7 @@ package com.example.bitcomputer.config;
 
 import com.example.bitcomputer.annotation.Audited;
 import com.example.bitcomputer.observability.AuditEvents;
-import com.example.bitcomputer.observability.SafeThrowable;
+import com.example.bitcomputer.observability.SafeDiagnostic;
 import com.example.bitcomputer.service.AuditService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -92,7 +92,7 @@ public class AuditInterceptor implements HandlerInterceptor {
             log.error("감사 로그 기록 실패(fail-open, 요청은 계속 진행): actor={}, actorRole={}, "
                             + "action={}, ip={}, outcome={}, err={}",
                     actorUsername, actorRole, context.action(),
-                    context.clientIp(), outcome, SafeThrowable.describe(recordEx));
+                    context.clientIp(), outcome, SafeDiagnostic.error(recordEx).code(SafeDiagnostic.Code.AUDIT_WRITE_FAILED));
         }
     }
 

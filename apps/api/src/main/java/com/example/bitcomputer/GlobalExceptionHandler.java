@@ -1,6 +1,6 @@
 package com.example.bitcomputer;
 
-import com.example.bitcomputer.observability.SafeThrowable;
+import com.example.bitcomputer.observability.SafeDiagnostic;
 import jakarta.persistence.EntityNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -59,12 +59,9 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<String> handleDataIntegrityViolation(DataIntegrityViolationException ex) {
         // MySQL 중복 키 메시지에 값(주민번호)이 담긴다. 서버 로그에도 SQL 상태 코드만 남긴다.
-        Throwable cause = ex.getMostSpecificCause();
-        if (cause instanceof java.sql.SQLException sql) {
-            log.error("데이터 무결성 제약 위반 - sqlState={}, errorCode={}", sql.getSQLState(), sql.getErrorCode());
-        } else {
-            log.error("데이터 무결성 제약 위반 - {}", cause.getClass().getSimpleName());
-        }
+        log.error("데이터 무결성 제약 위반 - {}", SafeDiagnostic.error(ex)
+                .code(SafeDiagnostic.Code.DB_CONSTRAINT).dependency(SafeDiagnostic.Dependency.RDS)
+                .stage(SafeDiagnostic.Stage.SAVE));
         return ResponseEntity.status(HttpStatus.CONFLICT).body(GENERIC_ERROR_MESSAGE);
     }
 
@@ -76,7 +73,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<String> handleHttpMessageNotReadable(HttpMessageNotReadableException ex) {
         // Jackson 예외 메시지에 요청 본문 조각(환자 값)이 실리므로 원인 타입만 남긴다.
-        log.warn("요청 본문을 읽을 수 없음 - {}", ex.getMostSpecificCause().getClass().getSimpleName());
+        log.warn("요청 본문을 읽을 수 없음 - {}", SafeDiagnostic.error(ex).code(SafeDiagnostic.Code.REQUEST_BODY_INVALID).stage(SafeDiagnostic.Stage.PARSE));
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("요청 본문을 읽을 수 없습니다.");
     }
 
@@ -87,7 +84,7 @@ public class GlobalExceptionHandler {
     // 일반 메시지만 내려준다.
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public ResponseEntity<String> handleMethodArgumentTypeMismatch(MethodArgumentTypeMismatchException ex) {
-        log.warn("요청 파라미터 타입 불일치 - {}", SafeThrowable.describe(ex));
+        log.warn("요청 파라미터 타입 불일치 - {}", SafeDiagnostic.error(ex).code(SafeDiagnostic.Code.REQUEST_PARAMETER_INVALID));
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("요청 파라미터 형식이 올바르지 않습니다.");
     }
 
@@ -102,7 +99,7 @@ public class GlobalExceptionHandler {
     // 메시지만 내려준다.
     @ExceptionHandler(RuntimeException.class)
     public ResponseEntity<String> handleRuntimeException(RuntimeException ex) {
-        log.error("처리되지 않은 RuntimeException - {}", SafeThrowable.describe(ex));
+        log.error("처리되지 않은 RuntimeException - {}", SafeDiagnostic.error(ex).code(SafeDiagnostic.Code.REQUEST_FAILED));
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(GENERIC_ERROR_MESSAGE);
     }
 
@@ -110,7 +107,7 @@ public class GlobalExceptionHandler {
     // 무엇이 올라오든(체크 예외 포함) 내부 정보가 노출될 수 있다.
     @ExceptionHandler(Exception.class)
     public ResponseEntity<String> handleGeneralException(Exception ex) {
-        log.error("처리되지 않은 예외 - {}", SafeThrowable.describe(ex));
+        log.error("처리되지 않은 예외 - {}", SafeDiagnostic.error(ex).code(SafeDiagnostic.Code.REQUEST_FAILED));
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(GENERIC_ERROR_MESSAGE);
     }
 

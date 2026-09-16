@@ -19,7 +19,7 @@ import java.time.ZoneId;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import com.example.bitcomputer.observability.SafeThrowable;
+import com.example.bitcomputer.observability.SafeDiagnostic;
 
 /**
  * certificate.document.result 큐 소비. {@link ValidationJobResultConsumer} 와 같은 계약:
@@ -124,7 +124,8 @@ public class CertificateJobResultConsumer {
         repository.save(job);
         BusinessSpan.jobStatus("DONE");
         BusinessSpan.success();
-        log.info("진단서 job 완료 - jobId={} llmStatus={}", jobId, llmStatus);
+        log.info("진단서 job 완료 - {}", SafeDiagnostic.event(SafeDiagnostic.Code.JOB_COMPLETED)
+                .job(jobId).stage(SafeDiagnostic.Stage.SAVE));
     }
 
     /** 사람이 아닌 결과 메시지가 job 과 맞지 않는 경우. 메시지는 기존대로 버린다. */
@@ -139,7 +140,8 @@ public class CertificateJobResultConsumer {
             return objectMapper.readValue(json, CertificateAgentRequest.class);
         } catch (JsonProcessingException e) {
             // 예외 메시지에 페이로드 조각(환자 이름·소견)이 실리므로 예외 객체를 넘기지 않는다.
-            log.warn("certificate job 요청 페이로드 파싱 실패, 빈 요청으로 템플릿 생성 - {}", e.getClass().getSimpleName());
+            log.warn("certificate job 요청 페이로드 파싱 실패, 빈 요청으로 템플릿 생성 - {}",
+                    SafeDiagnostic.error(e).code(SafeDiagnostic.Code.MQ_PAYLOAD_INVALID).stage(SafeDiagnostic.Stage.PARSE));
             return CertificateAgentRequest.builder().build();
         }
     }
@@ -148,7 +150,7 @@ public class CertificateJobResultConsumer {
         try {
             return objectMapper.writeValueAsString(value);
         } catch (JsonProcessingException e) {
-            log.warn("certificate verification 직렬화 실패, verification 없이 저장 - {}", SafeThrowable.describe(e));
+            log.warn("certificate verification 직렬화 실패, verification 없이 저장 - {}", SafeDiagnostic.error(e));
             return null;
         }
     }

@@ -1,5 +1,7 @@
 package com.example.bitcomputer.serviceImpl;
 
+import com.example.bitcomputer.observability.SafeDiagnostic;
+
 import com.example.bitcomputer.Repository.ValidationJobRepository;
 import com.example.bitcomputer.Repository.ValidationResultRepository;
 import com.example.bitcomputer.entity.ValidationJob;
@@ -103,7 +105,8 @@ public class ValidationJobResultConsumer {
         validationJobRepository.save(job);
         BusinessSpan.jobStatus("DONE");
         BusinessSpan.success();
-        log.info("검증 job 결과 저장 완료 - jobId={} resultId={}", jobId, saved.getId());
+        log.info("검증 job 결과 저장 완료 - {}", SafeDiagnostic.event(SafeDiagnostic.Code.JOB_COMPLETED)
+                .job(jobId).stage(SafeDiagnostic.Stage.SAVE));
     }
 
     private String toJson(Map<String, Object> value) {

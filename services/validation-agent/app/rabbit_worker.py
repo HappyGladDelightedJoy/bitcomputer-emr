@@ -136,7 +136,8 @@ def handle_delivery(
             # 또 실패하는 무한 루프가 된다. 여기서 정직하게 실패로 보고하고 ack 한다.
             span.set_attributes({"emr.job.stage": "parse", "emr.job.result": "FAILED"})
             observability.mark_error(span, exc)
-            logger.error("RabbitMQ 메시지 본문 파싱 실패 - %s", type(exc).__name__)
+            observability.diagnostic(logger, "MQ_PAYLOAD_INVALID", level=logging.ERROR,
+                                     exception=exc, stage="parse", dependency="mq")
             _publish(channel, result_queue, {
                 "jobId": job_id, "status": "FAILED", "error": f"본문 파싱 실패: {exc}",
             })
@@ -175,17 +176,15 @@ def handle_delivery(
             observability.mark_error(span, exc)
             # 예외 메시지는 로그에 싣지 않는다. pydantic ValidationError 의 input_value 에
             # 증상·처방 원문이 섞인다. 타입과 스택 프레임만 남긴다.
-            logger.error(
-                "RabbitMQ validation job failed and will be discarded - jobId=%s, "
-                "elapsedSeconds=%.1f, exceptionType=%s. Message is being "
-                "acked and dropped (no retry, no dead-letter queue); this is a known gap to be "
-                "addressed in the ValidationAgent redesign.",
-                job_id, elapsed, type(exc).__name__, exc_info=exc,
-            )
+            observability.diagnostic(logger, "JOB_FAILED", level=logging.ERROR, exception=exc,
+                                     job_id=job_id, stage="run", dependency="application",
+                                     attempt=observability.job_attempt(method, properties), retry_count=0,
+                                     elapsed_ms=elapsed * 1000)
             _publish(channel, result_queue, {"jobId": job_id, "status": "FAILED", "error": str(exc)})
         else:
             span.set_attributes({"emr.job.stage": "publish", "emr.job.result": "DONE"})
-            logger.info("RabbitMQ validation job done - jobId=%s, elapsedSeconds=%.1f", job_id, elapsed)
+            observability.diagnostic(logger, "JOB_COMPLETED", job_id=job_id, stage="run",
+                                     attempt=observability.job_attempt(method, properties), elapsed_ms=elapsed * 1000)
             _publish(channel, result_queue, {
                 "jobId": job_id, "status": "DONE", "result": outcome["result"],
             })
@@ -207,10 +206,11 @@ def _consume_forever() -> None:
                 handle_delivery(connection, ch, method, body, result_queue, properties=properties)
 
             channel.basic_consume(queue=request_queue, on_message_callback=callback)
-            logger.info("RabbitMQ validation worker started - queue=%s", request_queue)
+            observability.diagnostic(logger, "JOB_STARTED", stage="connect", dependency="mq")
             channel.start_consuming()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("RabbitMQ worker connection failed, retrying: %s", type(exc).__name__)
+            observability.diagnostic(logger, "MQ_CONNECTION_RETRY", level=logging.WARNING,
+                                     exception=exc, stage="connect", dependency="mq", retry_delay_ms=5000)
             time.sleep(5)
 
 

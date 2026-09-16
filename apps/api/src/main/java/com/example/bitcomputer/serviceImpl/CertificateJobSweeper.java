@@ -1,5 +1,7 @@
 package com.example.bitcomputer.serviceImpl;
 
+import com.example.bitcomputer.observability.SafeDiagnostic;
+
 import com.example.bitcomputer.Repository.CertificateJobRepository;
 import com.example.bitcomputer.entity.CertificateJob;
 import com.example.bitcomputer.entity.CertificateJobStatus;
@@ -47,7 +49,8 @@ public class CertificateJobSweeper {
             job.setLastError("timeout");
             job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
             repository.save(job);
-            log.warn("진단서 job 타임아웃 처리 - jobId={} createdAt={}", job.getJobId(), job.getCreatedAt());
+            log.warn("진단서 job 타임아웃 처리 - {}", SafeDiagnostic.event(SafeDiagnostic.Code.JOB_TIMEOUT)
+                    .job(job.getJobId()).stage(SafeDiagnostic.Stage.RUN));
         }
     }
 }
