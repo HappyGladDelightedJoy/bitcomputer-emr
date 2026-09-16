@@ -510,6 +510,16 @@ jobs:
         if: steps.gate.outputs.push == 'true'
         uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd  # v2
 
+      # SQUID 가중치는 레포에 없고(*.pth 는 .gitignore) 릴리스 자산으로만 있다.
+      # 이 단계가 빠지면 이미지가 코드만 담은 채로 올라가고, 클러스터에서는
+      # xraygraph 가 체크포인트를 못 찾아 조용히 Mock 으로 떨어진다 - 2026-09-16
+      # 8차 구축에서 실제로 그렇게 돌았다. Dockerfile 이 파일 존재를 다시 확인한다.
+      - name: 모델 가중치 내려받기 (flask-radiology 만)
+        if: matrix.service == 'flask-radiology'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/fetch-models.sh
+
       # buildx 를 docker-container 드라이버로 띄운다. 기본 docker 드라이버는
       # type=gha 캐시 백엔드를 지원하지 않는다.
       - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e  # v4.3.0
