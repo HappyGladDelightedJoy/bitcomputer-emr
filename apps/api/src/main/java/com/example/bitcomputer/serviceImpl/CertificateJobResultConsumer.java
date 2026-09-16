@@ -4,6 +4,8 @@ import com.example.bitcomputer.Repository.CertificateJobRepository;
 import com.example.bitcomputer.entity.CertificateJob;
 import com.example.bitcomputer.entity.CertificateJobStatus;
 import com.example.bitcomputer.model.CertificateAgentRequest;
+import com.example.bitcomputer.observability.AuditEvents;
+import com.example.bitcomputer.observability.BusinessSpan;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -45,10 +47,15 @@ public class CertificateJobResultConsumer {
 
     @RabbitListener(queues = "${certificate.rabbitmq.result-queue:certificate.document.result}")
     public void consume(Map<String, Object> message) {
+        // 부모 컨텍스트는 에이전트 spring-rabbit 계측이 메시지 헤더에서 꺼낸다.
+        // last_error 는 워커가 보낸 문장이라 스팬 속성·로그에 넣지 않는다.
         String jobId = Objects.toString(message.get("jobId"), "");
+        BusinessSpan.operation("certificate_job.result");
+        BusinessSpan.job("certificate", jobId);
         Optional<CertificateJob> found = repository.findByJobId(jobId);
         if (found.isEmpty()) {
             log.warn("모르는 진단서 job 결과 - jobId={}", jobId);
+            denyJob("JOB_NOT_FOUND", jobId);
             return;
         }
         CertificateJob job = found.get();
@@ -58,6 +65,7 @@ public class CertificateJobResultConsumer {
 
         if (terminal) {
             log.info("이미 끝난 진단서 job 결과 무시 - jobId={} status={}", jobId, status);
+            denyJob("JOB_ALREADY_TERMINAL", jobId);
             return;
         }
 
@@ -65,6 +73,7 @@ public class CertificateJobResultConsumer {
             job.setStatus(CertificateJobStatus.RUNNING);
             job.setStartedAt(LocalDateTime.now(SEOUL_ZONE));
             repository.save(job);
+            BusinessSpan.jobStatus("RUNNING");
             return;
         }
         if ("FAILED".equals(status)) {
@@ -72,10 +81,12 @@ public class CertificateJobResultConsumer {
             job.setLastError(String.valueOf(message.getOrDefault("error", "certificate worker failed")));
             job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
             repository.save(job);
+            BusinessSpan.jobStatus("FAILED");
             return;
         }
         if (!"DONE".equals(status)) {
             log.warn("계약 밖 status - jobId={} status={}", jobId, status);
+            denyJob("STATUS_OUT_OF_CONTRACT", jobId);
             return;
         }
 
@@ -86,6 +97,8 @@ public class CertificateJobResultConsumer {
             job.setLastError("certificate result payload is empty");
             job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
             repository.save(job);
+            BusinessSpan.jobStatus("FAILED");
+            BusinessSpan.failure("RESULT_PAYLOAD_EMPTY");
             return;
         }
 
@@ -108,7 +121,15 @@ public class CertificateJobResultConsumer {
         job.setLastError(null);
         job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
         repository.save(job);
+        BusinessSpan.jobStatus("DONE");
+        BusinessSpan.success();
         log.info("진단서 job 완료 - jobId={} llmStatus={}", jobId, llmStatus);
+    }
+
+    /** 사람이 아닌 결과 메시지가 job 과 맞지 않는 경우. 메시지는 기존대로 버린다. */
+    private static void denyJob(String reasonCode, String jobId) {
+        AuditEvents.linkDeniedForJob("CERTIFICATE_JOB_RESULT", reasonCode, jobId);
+        BusinessSpan.failure(reasonCode);
     }
 
     private CertificateAgentRequest parseRequest(String json) {
@@ -116,7 +137,8 @@ public class CertificateJobResultConsumer {
         try {
             return objectMapper.readValue(json, CertificateAgentRequest.class);
         } catch (JsonProcessingException e) {
-            log.warn("certificate job 요청 페이로드 파싱 실패, 빈 요청으로 템플릿 생성", e);
+            // 예외 메시지에 페이로드 조각(환자 이름·소견)이 실리므로 예외 객체를 넘기지 않는다.
+            log.warn("certificate job 요청 페이로드 파싱 실패, 빈 요청으로 템플릿 생성 - {}", e.getClass().getSimpleName());
             return CertificateAgentRequest.builder().build();
         }
     }

@@ -189,7 +189,8 @@ public class CertificateEvaluationServiceImpl implements CertificateEvaluationSe
                 }
             }
         } catch (Exception e) {
-            log.warn("Gemini NLI 호출 실패 - hypothesis: [{}], error: {}", hypothesis, e.getMessage());
+            // hypothesis 는 진단서 임상 문장이고 예외 메시지에는 요청 URL(API 키)이 실릴 수 있어 길이와 타입만 남긴다.
+            log.warn("Gemini NLI 호출 실패 - hypothesisLength={}, error={}", hypothesis == null ? 0 : hypothesis.length(), e.getClass().getSimpleName());
         }
 
         return new GeminiNliResult("NEUTRAL", "");

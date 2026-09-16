@@ -28,11 +28,13 @@ pika `BlockingConnection` 은 사용자 콜백이 도는 동안 하트비트 프
 from __future__ import annotations
 
 import json
+import logging
 import ssl
 import threading
 import time
 
 import pytest
+from opentelemetry import trace
 
 from app import deadline, rabbit_worker
 
@@ -53,11 +55,13 @@ class _FakeConnection:
 class _FakeChannel:
     def __init__(self) -> None:
         self.published: list[dict] = []
+        self.properties: list = []
         self.acked: list[int] = []
         self.ack_threads: list[str] = []
 
     def basic_publish(self, exchange, routing_key, body, properties=None):
         self.published.append(json.loads(body.decode("utf-8")))
+        self.properties.append(properties)
 
     def basic_ack(self, delivery_tag):
         self.acked.append(delivery_tag)
@@ -66,6 +70,8 @@ class _FakeChannel:
 
 class _Method:
     delivery_tag = 7
+    routing_key = "validation.prescription.request"
+    redelivered = False
 
 
 def _body(job_id: str = "job-1") -> bytes:
@@ -244,3 +250,160 @@ def test_ssl_verification_not_disabled(monkeypatch):
 
     assert context.check_hostname is True
     assert context.verify_mode == ssl.CERT_REQUIRED
+
+
+# ── 트레이스 전파 ───────────────────────────────────────────────────────────
+#
+# Java 가 요청 메시지 헤더에 traceparent 를 싣고, 이 워커가 이어받아 결과 메시지에
+# 다시 싣는다. 그래야 Java 결과 소비 스팬이 같은 트레이스에 붙는다.
+
+TRACE_ID = "0af7651916cd43dd8448eb211c80319c"
+PARENT_SPAN_ID = "b7ad6b7169203331"
+TRACEPARENT = f"00-{TRACE_ID}-{PARENT_SPAN_ID}-01"
+
+
+class _Props:
+    def __init__(self, headers=None) -> None:
+        self.headers = headers
+
+
+def _consumer_span(exporter):
+    spans = [s for s in exporter.get_finished_spans() if s.kind == trace.SpanKind.CONSUMER]
+    assert len(spans) == 1
+    return spans[0]
+
+
+def test_results_carry_no_trace_headers_when_tracing_off():
+    """꺼져 있으면 결과 메시지 속성이 지금과 같아야 한다(headers=None).
+
+    요청에 traceparent 가 있어도 싣지 않는다 - NoOp 트레이서도 원격 부모를 전파한다.
+    """
+    connection, channel = _FakeConnection(), _FakeChannel()
+
+    rabbit_worker.handle_delivery(
+        connection, channel, _Method(), _body(), "result.q",
+        runner=lambda _r: _Result(), properties=_Props({"traceparent": TRACEPARENT}),
+    )
+
+    assert [m["status"] for m in channel.published] == ["RUNNING", "DONE"]
+    assert [p.headers for p in channel.properties] == [None, None]
+
+
+def test_trace_context_flows_request_to_results(memory_tracing):
+    connection, channel = _FakeConnection(), _FakeChannel()
+
+    rabbit_worker.handle_delivery(
+        connection, channel, _Method(), _body("job-42"), "result.q",
+        runner=lambda _r: _Result(), properties=_Props({"traceparent": TRACEPARENT.encode()}),
+    )
+
+    headers = [p.headers for p in channel.properties]
+    assert len(headers) == 2
+    assert all(h["traceparent"].split("-")[1] == TRACE_ID for h in headers)
+
+    consumer = _consumer_span(memory_tracing)
+    assert consumer.name == "process validation.prescription.request"
+    assert format(consumer.context.trace_id, "032x") == TRACE_ID
+    assert format(consumer.parent.span_id, "016x") == PARENT_SPAN_ID
+    attrs = dict(consumer.attributes)
+    assert attrs["emr.job.id"] == "job-42"
+    assert attrs["emr.job.type"] == "validation"
+    assert attrs["emr.job.attempt"] == 1
+    assert attrs["emr.job.stage"] == "publish"
+    assert attrs["emr.job.result"] == "DONE"
+    assert attrs["messaging.destination.name"] == "validation.prescription.request"
+
+    sends = [s for s in memory_tracing.get_finished_spans() if s.name == "send result.q"]
+    assert [dict(s.attributes)["emr.job.status"] for s in sends] == ["RUNNING", "DONE"]
+    assert all(s.kind == trace.SpanKind.PRODUCER for s in sends)
+    assert all(s.parent.span_id == consumer.context.span_id for s in sends)
+    # 결과 메시지의 부모는 그 메시지를 보낸 send 스팬이다.
+    assert [h["traceparent"].split("-")[2] for h in headers] == [
+        format(s.context.span_id, "016x") for s in sends
+    ]
+
+
+def test_runner_runs_inside_consumer_trace(memory_tracing):
+    """작업은 워커 스레드에서 돈다. 컨텍스트를 붙이지 않으면 파이프라인 이벤트가
+    트레이스 밖으로 떨어진다."""
+    connection, channel = _FakeConnection(), _FakeChannel()
+    seen = {}
+
+    def runner(_request):
+        span_context = trace.get_current_span().get_span_context()
+        seen["thread"] = threading.current_thread().name
+        seen["trace_id"] = format(span_context.trace_id, "032x")
+        seen["span_id"] = span_context.span_id
+        return _Result()
+
+    rabbit_worker.handle_delivery(
+        connection, channel, _Method(), _body(), "result.q",
+        runner=runner, properties=_Props({"traceparent": TRACEPARENT}),
+    )
+
+    consumer = _consumer_span(memory_tracing)
+    assert seen["thread"] != threading.current_thread().name
+    assert seen["trace_id"] == TRACE_ID
+    assert seen["span_id"] == consumer.context.span_id
+
+
+def test_redelivered_message_is_second_attempt(memory_tracing):
+    connection, channel = _FakeConnection(), _FakeChannel()
+    method = _Method()
+    method.redelivered = True
+
+    rabbit_worker.handle_delivery(
+        connection, channel, method, _body(), "result.q", runner=lambda _r: _Result()
+    )
+
+    assert dict(_consumer_span(memory_tracing).attributes)["emr.job.attempt"] == 2
+
+
+def test_failed_job_records_type_not_message(memory_tracing, caplog):
+    """예외 메시지에는 환자 이름이나 증상이 섞일 수 있다. 스팬과 로그 메시지에는
+    타입만 남기고, 결과 메시지의 error 는 기존 계약대로 둔다."""
+    connection, channel = _FakeConnection(), _FakeChannel()
+    name = "홍" + "길동"
+
+    def exploding(_request):
+        raise RuntimeError(f"환자 {name} 검증 실패")
+
+    with caplog.at_level(logging.ERROR, logger="validation_agent.rabbit"):
+        rabbit_worker.handle_delivery(
+            connection, channel, _Method(), _body(), "result.q", runner=exploding
+        )
+
+    consumer = _consumer_span(memory_tracing)
+    assert consumer.status.status_code == trace.StatusCode.ERROR
+    assert consumer.status.description == "RuntimeError"
+    assert dict(consumer.attributes)["emr.job.result"] == "FAILED"
+    assert dict(consumer.attributes)["error.type"] == "RuntimeError"
+    dump = json.dumps([
+        {
+            "attributes": dict(s.attributes),
+            "events": [dict(e.attributes) for e in s.events],
+            "status": s.status.description,
+        }
+        for s in memory_tracing.get_finished_spans()
+    ], ensure_ascii=False)
+    assert name not in dump
+    assert caplog.records
+    assert all(name not in r.getMessage() for r in caplog.records)
+    assert channel.published[-1]["status"] == "FAILED"
+
+
+def test_parse_failure_marks_stage_parse(memory_tracing):
+    connection, channel = _FakeConnection(), _FakeChannel()
+
+    rabbit_worker.handle_delivery(
+        connection, channel, _Method(), b"{ not json", "result.q", runner=lambda _r: _Result()
+    )
+
+    consumer = _consumer_span(memory_tracing)
+    attrs = dict(consumer.attributes)
+    assert attrs["emr.job.stage"] == "parse"
+    assert attrs["emr.job.result"] == "FAILED"
+    assert "emr.job.id" not in attrs
+    assert consumer.status.description == "JSONDecodeError"
+    assert [m["status"] for m in channel.published] == ["FAILED"]
+    assert channel.acked == [7]

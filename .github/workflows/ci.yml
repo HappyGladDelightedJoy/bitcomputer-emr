@@ -45,6 +45,9 @@ jobs:
       web: ${{ steps.matrix.outputs.web }}
       python: ${{ steps.matrix.outputs.python }}
       compose: ${{ steps.filter.outputs.compose }}
+      # 수집 계정·job 상태 쿼리. e2e 만 이 파일을 쓰므로 compose 에 섞지 않는다 -
+      # 섞으면 이 파일만 바뀐 PR 에서 쓰지도 않는 dr 잡까지 돈다.
+      observability_sql: ${{ steps.filter.outputs.observability-sql }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
@@ -63,6 +66,7 @@ jobs:
             compose:
               - 'infra/**'
               - 'tests/e2e/**'
+            observability-sql: ['scripts/observability/**']
             spring-boot:      ['apps/api/**']
             frontend:         ['apps/web/**']
             prescription:     ['services/prescription/**']
@@ -256,12 +260,15 @@ jobs:
     needs: [changes, api, web, services]
     # 앞선 잡이 건너뛰어도(skipped) 돈다. compose 나 앱이 하나라도 바뀌면
     # 통합 경로는 확인해야 한다 - 계약은 서비스를 가로지른다.
+    # scripts/observability 만 바뀌어도 돈다. 아래 수집 쿼리 단계가 그 파일을 쓴다.
     if: |
       always()
       && needs.api.result != 'failure'
       && needs.web.result != 'failure'
       && needs.services.result != 'failure'
-      && (needs.changes.outputs.services != '[]' || needs.changes.outputs.compose == 'true')
+      && (needs.changes.outputs.services != '[]'
+          || needs.changes.outputs.compose == 'true'
+          || needs.changes.outputs.observability_sql == 'true')
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
@@ -310,6 +317,31 @@ jobs:
         run: |
           pip install pytest httpx
           python -m pytest tests/e2e -q
+      - name: 수집 계정과 job 상태 쿼리
+        working-directory: infra
+        # scripts/observability 의 뷰가 실제 엔티티 컬럼과 맞는지, 그리고 "job 시각은
+        # Asia/Seoul 벽시계" 전제(뷰가 9시간을 뺀다)가 맞는지 Spring 이 방금 쓴 행으로
+        # 본다. validation-agent 를 띄우지 않으므로 e2e 가 만든 검증 job 은 PENDING 이다.
+        run: |
+          set -euo pipefail
+          reader_pw=$(openssl rand -hex 32)
+          { printf "SET @reader_password = '%s';\n" "$reader_pw"; cat ../scripts/observability/create-reader.sql; } \
+            | docker compose --env-file .env exec -T mysql \
+                sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --default-character-set=utf8mb4 bitcomputer'
+          reader() {
+            docker compose --env-file .env exec -T -e MYSQL_PWD="$reader_pw" mysql \
+              mysql -h 127.0.0.1 -u otel_job_reader --ssl-mode=REQUIRED -N -B emr_observability "$@"
+          }
+          out=$(reader < ../scripts/observability/validate-queries.sql)
+          echo "$out"
+          test "$(printf '%s\n' "$out" | wc -l)" -eq 16
+          if printf '%s\n' "$out" | grep -q NULL; then echo "NULL 이 섞였다"; exit 1; fi
+          age=$(reader -e "SELECT TIMESTAMPDIFF(SECOND, MAX(created_at_utc), UTC_TIMESTAMP()) FROM validation_job_state")
+          echo "가장 최근 검증 job 나이: ${age}s"
+          test "$age" -ge 0
+          test "$age" -lt 3600
+          if reader --ssl-mode=DISABLED -e 'SELECT 1' 2>/dev/null; then echo "평문 접속이 열려 있다"; exit 1; fi
+          if reader -e 'SELECT patient_id FROM bitcomputer.validation_job LIMIT 1' 2>/dev/null; then echo "원본 테이블이 읽힌다"; exit 1; fi
       - name: dump logs on failure
         if: failure()
         working-directory: infra

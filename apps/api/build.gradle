@@ -31,6 +31,19 @@ ext['tomcat.version'] = '10.1.59'
 ext['spring-security.version'] = '6.5.9'
 ext['thymeleaf.version'] = '3.1.5.RELEASE'
 
+// OpenTelemetry. 버전·주소·sha256 은 observability/versions.json 한 곳에만 둔다.
+//
+// 앱이 쓰는 opentelemetry-api 를 에이전트가 빌드된 opentelemetry-java 버전에 맞춘다.
+// 에이전트는 자기보다 새 API 를 브리지하지 못해, 앱이 더 새 API 를 쓰면 속성이 조용히 사라진다.
+// 의존 선언에만 버전을 적으면 Boot BOM 이 opentelemetry-context 를 1.49.0 으로 끌어내려
+// api 1.65.0 과 어긋난다(2026-09-15 dependencyInsight 로 확인). 그래서 BOM 속성을 덮는다.
+//
+// **위 CVE 세 줄과 달리 Boot 를 올릴 때 지우지 않는다.** 에이전트를 올릴 때 versions.json 의
+// opentelemetryJava 를 같이 올린다.
+def observabilityVersions = new groovy.json.JsonSlurper().parse(file('observability/versions.json'))
+def otelJavaagent = observabilityVersions['opentelemetry-javaagent']
+ext['opentelemetry.version'] = otelJavaagent.opentelemetryJava
+
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(23)
@@ -73,6 +86,8 @@ dependencies {
     testImplementation 'com.h2database:h2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     implementation 'com.arangodb:arangodb-spring-data:4.0.1'
+    // API 만 넣는다. SDK 는 에이전트다 - SDK 를 넣으면 Boot 의 OpenTelemetryAutoConfiguration(@ConditionalOnClass(OpenTelemetrySdk))이 두 번째 SDK 를 띄운다.
+    implementation 'io.opentelemetry:opentelemetry-api'
 }
 
 
@@ -92,3 +107,44 @@ tasks.matching { it.name in [
         'compileTestAotJava',
         'testAot'
 ] }.configureEach { it.enabled = false }
+
+// Dockerfile 이 bootJar 와 함께 부른다.
+// build/libs 에 두지 않는다 - Dockerfile 의 COPY build/libs/*.jar 가 에이전트까지 집는다.
+// build 에 걸지 않는다 - 로컬 빌드·테스트가 매번 인터넷에서 25MB 를 받게 된다.
+tasks.register('otelAgent') {
+    group = 'build'
+    description = 'observability/versions.json 의 OTel 자바 에이전트를 받아 sha256 을 검증한다.'
+    String agentUrl = otelJavaagent.url
+    String expectedSha256 = otelJavaagent.sha256
+    def dest = layout.buildDirectory.file('otel/opentelemetry-javaagent.jar')
+    inputs.property('url', agentUrl)
+    inputs.property('sha256', expectedSha256)
+    outputs.file(dest)
+    doLast {
+        File out = dest.get().asFile
+        out.parentFile.mkdirs()
+        // 받다가 실패했을 때 예전 jar 가 검증된 것처럼 남지 않게 먼저 지운다.
+        out.delete()
+        File part = new File(out.parentFile, out.name + '.part')
+        def conn = URI.create(agentUrl).toURL().openConnection()
+        conn.connectTimeout = 30_000
+        conn.readTimeout = 120_000
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        conn.inputStream.withCloseable { input ->
+            part.withOutputStream { output ->
+                byte[] buf = new byte[65536]
+                int n
+                while ((n = input.read(buf)) != -1) {
+                    digest.update(buf, 0, n)
+                    output.write(buf, 0, n)
+                }
+            }
+        }
+        String actual = digest.digest().encodeHex().toString()
+        if (actual != expectedSha256) {
+            part.delete()
+            throw new GradleException("OTel 자바 에이전트 sha256 불일치: 기대 ${expectedSha256}, 실제 ${actual} (${agentUrl})")
+        }
+        java.nio.file.Files.move(part.toPath(), out.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}

@@ -6,6 +6,8 @@ import com.example.bitcomputer.entity.CertificateJobStatus;
 import com.example.bitcomputer.model.CertificateAgentRequest;
 import com.example.bitcomputer.model.CertificateJobDTO;
 import com.example.bitcomputer.model.CertificateJobStartResponseDTO;
+import com.example.bitcomputer.observability.AuditEvents;
+import com.example.bitcomputer.observability.BusinessSpan;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -49,6 +51,8 @@ public class CertificateJobService {
 
     public CertificateJobStartResponseDTO start(CertificateAgentRequest request, String username) {
         String jobId = UUID.randomUUID().toString();
+        BusinessSpan.operation("certificate_job.start");
+        BusinessSpan.job("certificate", jobId);
         // generate-test 는 historyId 0 으로 온다. 진료 기록이 아니므로 null 로 남긴다.
         Integer historyId = request.getHistoryId() != null && request.getHistoryId() > 0
                 ? request.getHistoryId() : null;
@@ -69,7 +73,10 @@ public class CertificateJobService {
         payload.put("jobId", jobId);
         payload.put("historyId", historyId);
         payload.put("request", requestMap);
+        // 발행 스팬과 traceparent 헤더는 에이전트(rabbitmq-2.7 ChannelPublishAdvice)가 만든다.
         rabbitTemplate.convertAndSend(requestQueue, payload);
+        BusinessSpan.jobStatus("PENDING");
+        BusinessSpan.success();
         log.info("진단서 job 발행 - jobId={} historyId={}", jobId, historyId);
 
         return CertificateJobStartResponseDTO.builder()
@@ -79,11 +86,25 @@ public class CertificateJobService {
                 .build();
     }
 
-    /** 남의 job 은 존재 자체를 숨긴다 - 404. */
+    /**
+     * 남의 job 은 존재 자체를 숨긴다 - 404. 없음과 남의 것은 응답 메시지를 같게 두고
+     * 감사 이벤트의 reason_code 로만 가른다. 폴링마다 GRANTED 이벤트는 남기지 않는다.
+     */
     public CertificateJobDTO getForUser(String jobId, String username) {
-        CertificateJob job = repository.findByJobId(jobId)
-                .filter(j -> j.getRequestedBy() != null && j.getRequestedBy().equals(username))
-                .orElseThrow(() -> new EntityNotFoundException("CertificateJob not found: " + jobId));
+        BusinessSpan.operation("certificate_job.poll");
+        Optional<CertificateJob> found = repository.findByJobId(jobId);
+        if (found.isEmpty()) {
+            denyLink("CERTIFICATE_JOB_VIEW", "JOB_NOT_FOUND");
+            throw new EntityNotFoundException("CertificateJob not found: " + jobId);
+        }
+        CertificateJob job = found.get();
+        if (job.getRequestedBy() == null || !job.getRequestedBy().equals(username)) {
+            denyLink("CERTIFICATE_JOB_VIEW", "JOB_OWNER_MISMATCH");
+            throw new EntityNotFoundException("CertificateJob not found: " + jobId);
+        }
+        BusinessSpan.job("certificate", job.getJobId());
+        BusinessSpan.jobStatus(job.getStatus().name());
+        BusinessSpan.success();
         Map<String, Object> result = null;
         if (job.getStatus() == CertificateJobStatus.DONE) {
             result = new LinkedHashMap<>();
@@ -105,12 +126,32 @@ public class CertificateJobService {
 
     /** 저장 시 llm_status 의 유일한 출처. 본인 job 의 DONE 행만 대상이다. */
     public Optional<String> findLlmStatus(String jobId, String username) {
-        if (jobId == null || jobId.isBlank()) return Optional.empty();
-        return repository.findByJobId(jobId)
-                .filter(j -> j.getStatus() == CertificateJobStatus.DONE)
-                .filter(j -> j.getRequestedBy() != null && j.getRequestedBy().equals(username))
-                .map(CertificateJob::getLlmStatus)
-                .filter(s -> !s.isBlank());
+        // 여기서 거부돼도 저장은 fallback 으로 계속되므로 스팬 결과는 바꾸지 않고 이벤트만 남긴다.
+        if (jobId == null || jobId.isBlank()) {
+            AuditEvents.linkDenied("CERTIFICATE_SAVE_JOB_LINK", "JOB_ID_MISSING");
+            return Optional.empty();
+        }
+        Optional<CertificateJob> found = repository.findByJobId(jobId);
+        if (found.isEmpty()) {
+            AuditEvents.linkDenied("CERTIFICATE_SAVE_JOB_LINK", "JOB_NOT_FOUND");
+            return Optional.empty();
+        }
+        CertificateJob job = found.get();
+        // 소유자를 상태보다 먼저 본다 - 남의 job 의 진행 상태를 코드로 흘리지 않는다.
+        if (job.getRequestedBy() == null || !job.getRequestedBy().equals(username)) {
+            AuditEvents.linkDenied("CERTIFICATE_SAVE_JOB_LINK", "JOB_OWNER_MISMATCH");
+            return Optional.empty();
+        }
+        if (job.getStatus() != CertificateJobStatus.DONE) {
+            AuditEvents.linkDenied("CERTIFICATE_SAVE_JOB_LINK", "JOB_NOT_DONE");
+            return Optional.empty();
+        }
+        return Optional.ofNullable(job.getLlmStatus()).filter(s -> !s.isBlank());
+    }
+
+    private static void denyLink(String action, String reasonCode) {
+        AuditEvents.linkDenied(action, reasonCode);
+        BusinessSpan.failure(reasonCode);
     }
 
     private Map<String, Object> parseMap(String json) {

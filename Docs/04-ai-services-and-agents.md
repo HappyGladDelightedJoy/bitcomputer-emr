@@ -348,3 +348,157 @@ flowchart LR
 - 검증 에이전트는 DB를 직접 수정하지 않는다.
 - X-ray 추론 결과와 실제 판독은 의료진이 함께 확인해야 한다.
 - 추천 근거는 **이 병원 그래프에서 관측된 처방 빈도**다. 빈도가 곧 임상적 적합성은 아니며, 환자 개별 처방의 정당성을 자동 보장하지 않는다.
+
+## 9. 관측(OpenTelemetry)
+
+Python 서비스는 같은 배선 모듈 `observability.py` 를 서비스마다 사본으로 갖는다. Docker 빌드
+컨텍스트가 서비스마다 따로라 공유 패키지를 두지 않았다. 대신 docstring 뒤 본문이 네 사본에서
+바이트 단위로 같아야 한다(`test_observability_copy_matches_siblings`). 스위치가 꺼져 있으면
+아무것도 하지 않는다. `spring-boot`(Java 에이전트)는 [08-runbook-container-images.md](08-runbook-container-images.md) §8 을 본다.
+
+| 서비스(차트 앱 이름 = `OTEL_SERVICE_NAME`) | 코드 위치(모듈 / 배선하는 곳) | FastAPI 서버 | httpx 클라이언트 | AMQP 수동 | 코드로 싣는 스팬·속성 |
+|---|---|---|---|---|---|
+| `validation-agent` | `services/validation-agent/app/observability.py` / `app/main.py`, `app/rabbit_worker.py`, `app/trace.py` | 계측 | 계측 | 요청 소비, 결과 발행 | 파이프라인 단계마다 소비 스팬에 `validation.step` 이벤트 |
+| `prescription-api` | `services/prescription/observability.py` / `prescription_api.py` | 계측 | 계측 | 없음 | 추천 서버 스팬에 `prescription.llm_status`, `prescription.item_count`, `prescription.renal_gate.status` |
+| `certificate-api` | `services/prescription/observability.py`(prescription-api 와 공용) / `certificate_api.py`, `certificate_worker.py` | 계측 | 계측 | 요청 소비, 결과 발행 | `certificate.generate`(`certificate.type`, `llm.status`), `certificate.verify`(`verification.status`) |
+| `llm-gateway` | `services/llm-gateway/app/observability.py` / `app/main.py` | 계측 | 끔 | 없음 | CLIENT 스팬 `llm.upstream`(`llm.provider`, `server.address`, `gen_ai.request.model`), 계측 레코드를 서버 스팬 속성으로(`gen_ai.usage.*`, `llm.*`) |
+| `xraygraph` | `services/xray-rag/app/observability.py` / `app/main.py` | 계측 | 끔 | 없음 | 없음. 서버 스팬만 남는다 |
+
+- FastAPI 계측은 `/health`·`favicon.ico` 를 빼고, ASGI 내부 `receive`·`send` 스팬을 만들지 않는다.
+  빼지 않으면 요청마다 스팬이 두 개씩 더 생긴다.
+- llm-gateway 는 httpx 계측을 끄고 상류 호출 스팬을 코드로 연다. SigV4 로 서명한 요청과 외부
+  상류에 `traceparent` 를 끼우지 않기 위해서다.
+- xraygraph 의 바깥 호출은 python-arango(requests)뿐이라 계측 목록 밖이다.
+- 버전은 `opentelemetry-api`·`opentelemetry-sdk`·`opentelemetry-exporter-otlp-proto-grpc` `1.44.0`,
+  `opentelemetry-instrumentation-fastapi`·`opentelemetry-instrumentation-httpx` `0.65b0` 으로 고정한다.
+  서로 `==` 로 묶여 있어 하나만 올리면 설치가 깨진다.
+
+### 9.1 스위치
+
+| env | 효과 |
+|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | 값이 있을 때만 켜진다. 앱 import 시점에 `setup_observability` 가 tracer provider, 계측, JSON 로그를 한 번 설정한다 |
+| `OTEL_SDK_DISABLED` | `true` 면 엔드포인트가 있어도 끈다 |
+| `OTEL_SERVICE_NAME` | 서비스 이름. 없으면 `setup_observability(default_service_name=...)` 값을 쓰고, 그 값은 위 표의 이름과 같다 |
+
+**꺼져 있으면 동작이 지금과 같다.** compose 와 CI 가 이 상태다.
+
+| 항목 | 꺼져 있을 때 | 고정하는 테스트 |
+|---|---|---|
+| import | SDK·gRPC 를 import 하지 않는다 | `test_disabled_without_endpoint`, `test_blank_endpoint_is_disabled`, `test_sdk_disabled_wins_over_endpoint` |
+| FastAPI 앱 | 계측하지 않는다 | `test_app_not_instrumented_when_disabled`(xray-rag) |
+| 로그 | 포매터를 바꾸지 않는다. 지금의 텍스트 로그 그대로다 | - |
+| 결과 메시지 | `headers` 가 `None` 이다 | `test_inject_is_none_while_tracing_inactive`, `test_results_carry_no_trace_headers_when_tracing_off` |
+
+배포에서는 이 env 를 손으로 넣지 않는다. gitops `charts/bitcomputer` 의 `observability` 스위치(전역
+`observability.enabled` 와 `apps.<name>.observability.enabled` 가 둘 다 true)가
+`OTEL_EXPORTER_OTLP_ENDPOINT=http://$(HOST_IP):4317`(노드 Collector hostPort, gRPC)과 `OTEL_SERVICE_NAME`,
+`OTEL_RESOURCE_ATTRIBUTES`, `OTEL_LOGS_EXPORTER=none` 을 함께 넣는다. `OTEL_SDK_DISABLED` 는 넣지 않는다.
+
+`opentelemetry-instrument` CLI 로 감싸지 않고 코드로 켠다. 차트와 compose 가 command 를 덮어써서
+Dockerfile CMD 에 감싼 래퍼를 거치지 않기 때문이다.
+
+### 9.2 JSON 로그 키
+
+켜지면 기존 핸들러의 포매터만 `JsonLogFormatter` 로 바꾼다. 레벨이나 핸들러는 더하지 않는다.
+
+- 대상 로거: 루트, `uvicorn`, `uvicorn.access`. llm-gateway 는 루트 대신 `llm-gateway` 다 — 루트를 만지면
+  httpx 같은 서드파티 로거가 따라온다(`test_json_logging_setup_leaves_root_untouched`).
+- `opentelemetry-instrumentation-logging` 은 쓰지 않는다. 루트에 OTel 핸들러를 붙여 서비스의 기존
+  stdout 로그를 없앤다.
+- 로그는 OTLP 로 보내지 않는다(`OTEL_LOGS_EXPORTER=none`). 노드 Collector 가 stdout 을 읽고
+  `trace_id`·`span_id` 로 트레이스에 붙인다.
+
+| 키 | 값 | 나오는 때 |
+|---|---|---|
+| `timestamp` | UTC, 밀리초, `Z` 로 끝난다(`2026-09-15T01:02:03.456Z`) | 항상 |
+| `level` | `INFO`, `WARNING`, `ERROR` 같은 `levelname` | 항상 |
+| `logger` | 로거 이름 | 항상 |
+| `message` | 포맷을 마친 메시지 | 메시지가 JSON 객체가 아닐 때 |
+| `trace_id` | 32자리 16진수 | 스팬 안에서만 |
+| `span_id` | 16자리 16진수 | 스팬 안에서만 |
+| `error.type` | 예외 클래스 이름 | `exc_info` 가 있을 때 |
+| `error.stack` | 스택 프레임(`traceback.format_tb`). 예외 메시지는 없다 | `exc_info` 가 있을 때 |
+
+- 메시지가 `{` 로 시작하는 JSON 객체면(llm-gateway 계측 줄) 그 키를 최상위로 합치고 `message` 는
+  뺀다(`test_json_message_object_is_merged`).
+- JSON 이 아닌 줄이 남는다: xraygraph 가 기동 전에 돌리는 `scripts/init_db.py` 출력, ml 폴백의
+  `print()`, 스레드 excepthook.
+- 키 집합은 `test_json_log_keys_inside_and_outside_span` 이 고정한다.
+
+### 9.3 AMQP 트레이스 전파
+
+| 흐름 | 큐(기본값) | 스팬 이름(kind) | 헤더 |
+|---|---|---|---|
+| 검증 요청 소비 | `validation.prescription.request` | `process validation.prescription.request`(CONSUMER) | `traceparent`·`tracestate` 를 extract 해 부모로 삼는다 |
+| 검증 결과 발행(RUNNING, DONE, FAILED) | `validation.prescription.result` | `send validation.prescription.result`(PRODUCER) | inject |
+| 진단서 요청 소비 | `certificate.document.request` | `process certificate.document.request`(CONSUMER) | extract |
+| 진단서 결과 발행(RUNNING, DONE, FAILED) | `certificate.document.result` | `send certificate.document.result`(PRODUCER) | inject |
+
+- 두 헤더를 message properties `headers` 에 문자열로 싣는다. baggage 는 옮기지 않는다. pika 가 bytes 로
+  돌려주면 utf-8 로 푼다.
+- 소비 스팬 이름의 큐는 `method.routing_key` 에서, 없으면 `*_RABBITMQ_REQUEST_QUEUE` env 에서 온다.
+- 작업은 워커 스레드에서 돈다. 소비 스팬의 컨텍스트를 그 스레드에 붙여서 `validation.step` 이벤트,
+  `certificate.generate`·`certificate.verify` 스팬, httpx 스팬이 같은 트레이스에 들어간다.
+- 스팬 공통 속성: `messaging.system=rabbitmq`, `messaging.operation.type`(`process` / `send`),
+  `messaging.destination.name`(큐 이름), 실패하면 `error.type`.
+- 반대편 Spring 은 Java 에이전트가 요청을 발행할 때 inject 하고 `@RabbitListener` 에서 extract 한다.
+  결과 헤더를 넣는 이미지가 배포되기 전까지 Java 의 결과 소비 스팬은 새 트레이스로 시작한다.
+- 테스트: `test_trace_context_flows_request_to_results`, `test_runner_runs_inside_consumer_trace`,
+  `test_redelivered_message_is_second_attempt`, `test_parse_failure_marks_stage_parse`.
+
+### 9.4 `emr.job.*` 값 공간
+
+Java 와 같은 이름을 쓴다. 같은 job 을 두 언어가 이어서 다루기 때문이다.
+
+| 속성 | 값 | 붙는 곳 |
+|---|---|---|
+| `emr.job.type` | `validation` / `certificate` | 소비 스팬 |
+| `emr.job.id` | 메시지의 `jobId`(UUID). 본문 파싱에 실패해 없으면 싣지 않는다. Java 는 `[A-Za-z0-9-]{1,64}` 가 아니면 `invalid` 로 싣는다 | 소비 스팬 |
+| `emr.job.attempt` | 정수. `x-delivery-count` 헤더가 있으면 그 값 + 1, 없고 redelivered 면 `2`, 아니면 `1` | 소비 스팬 |
+| `emr.job.stage` | 소비 스팬은 마지막으로 도달한 단계다: 파싱 실패 `parse`, 실행 중 실패 `run`, 성공 `publish` | 소비 스팬 |
+| `emr.job.stage` | 파이프라인 단계 이름: `X-ray Result Loader`, `Disease Validator`, `Prescription Validator`, `Prescription Finder`, `Rule-based Finalize` | `validation.step` 이벤트 |
+| `emr.job.stage` | `llm_generate` / `verify` | `certificate.generate` / `certificate.verify` 스팬 |
+| `emr.job.result` | `DONE` / `FAILED` | 소비 스팬 |
+| `emr.job.status` | `PENDING` / `RUNNING` / `DONE` / `FAILED`. Python 발행은 `RUNNING`·`DONE`·`FAILED` 만 싣는다 | 발행 스팬 |
+
+- `validation.step` 이벤트 속성은 정확히 셋이다: `emr.job.stage`, `validation.step.status`(관측값의
+  `status`, 없으면 `UNKNOWN`), `validation.step.source`(`rule` / `llm` / `stub` / `fallback`).
+- `certificate.type` 은 `GENERAL`·`MILITARY` 가 아닌 값을 `OTHER` 로 접어 값 공간을 닫는다
+  (`test_certificate_type_attr_closes_value_space`).
+
+### 9.5 로그·스팬에 싣지 않는 것
+
+| 싣지 않는 것 | 막는 방법 | 테스트 |
+|---|---|---|
+| JWT·쿠키 | HTTP 헤더 캡처 env(`OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_*`)를 넣지 않는다 | - |
+| 비밀번호·API 키 | 상류 호출 스팬에 요청 헤더와 본문을 싣지 않는다 | `test_upstream_span_marks_failure_type_without_secrets` |
+| 환자 이름·주민번호 | 진단서 스팬에는 단계·유형·상태만 싣는다 | `test_certificate_generation_spans_carry_no_patient_data` |
+| 임상 텍스트(증상·처방·소견·특이사항 노트) | `validation.step` 이벤트에 `actionInput`·`observation` 을 싣지 않는다. 신기능 관문 경고 로그는 상태와 건수만 남긴다 | `test_pipeline_steps_become_span_events`, `test_recommend_renal_warning_log_has_no_patient_id_or_note_text` |
+| LLM 프롬프트·응답 | 계측 레코드의 `failureDetail` 을 스팬으로 옮기지 않는다. 추천 응답 파싱 실패 로그는 `rawLength` 만 남긴다 | `test_record_attributes_exclude_failure_detail`, `test_recommend_parse_failure_does_not_log_model_text` |
+| SQL 값 | DB 클라이언트 계측을 설치하지 않는다(fastapi·httpx 뿐) | - |
+| `patient_id` | 추천 경로 로그에서 인자를 뺐다 | `test_recommend_renal_warning_log_has_no_patient_id_or_note_text` |
+| 예외 메시지 | 스팬은 `error.type` 과 상태 설명(타입 이름)만 남긴다(`record_exception=False`, `set_status_on_exception=False`). 로그는 `error.type`·`error.stack`(프레임)만 남긴다 | `test_exception_message_never_logged`, `test_failed_job_records_type_not_message` |
+
+예외 메시지를 막는 이유는 pydantic `ValidationError` 의 `input_value` 와 게이트웨이 오류의 `content` 에
+환자 이름이나 모델 원문이 섞이기 때문이다.
+
+FastAPI 서버 스팬은 원시 경로와 쿼리를 싣는다. Datadog 으로 나가기 전에 gateway Collector 의
+`transform/redact` 가 `url.path`·`url.query`·`url.full`·`http.url`·`http.target` 과 예외 이벤트의
+메시지·스택을 지운다. `http.route`(템플릿)는 남는다.
+
+아직 이 목록이 지켜지지 않는 곳이 있다. 노드 Collector 는 모든 파드의 stdout 을 Datadog 으로
+보내므로, 노드 Collector 를 켜기 전에 아래 목록을 확인하고 승인받는다.
+
+- 트레이싱이 꺼진 상태의 텍스트 로그: traceback 마지막 줄에 예외 메시지가 남는다.
+- `uvicorn.access` 줄: 경로와 쿼리가 그대로 남는다.
+- `certificate_api` 의 진단서 생성 로그: `history_id` 가 남는다.
+- FAILED 결과 메시지의 `error`: 예외 메시지를 그대로 담는다. Spring 과의 계약이라 유지하며, Spring 이
+  job 의 `last_error` 에 저장한다.
+
+### 9.6 계측하지 않는 서비스
+
+| 서비스(소스 경로) | 이유 |
+|---|---|
+| `flask-radiology`(`services/radiology-legacy`) | 호출되지 않는 레거시 Flask 다. `RADIOLOGY_ENGINE=xray` 가 기본이라 Spring 이 부르지 않는다(§3) |
+| seeder(`services/seeder`) | 일회성 Job 이다. `seed.sh` 가 한 번 적재하고 끝나므로 이어 볼 요청이 없다 |

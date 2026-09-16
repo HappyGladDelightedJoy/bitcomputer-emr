@@ -15,6 +15,7 @@ except ImportError:  # pragma: no cover
 
 from .agent import run_validation_agent
 from .models import ValidationAgentRequest, ValidationAgentResponse
+from .observability import setup_observability
 from .rabbit_worker import start_rabbit_worker_in_background
 
 
@@ -47,6 +48,9 @@ app = FastAPI(
     version="0.1.0",
     description="DB Outbox 이벤트를 처리하는 LangGraph 기반 진료 데이터 검증 에이전트",
 )
+# OTEL_EXPORTER_OTLP_ENDPOINT 가 없으면 아무것도 하지 않는다. JSON 포매터를 기존 핸들러에
+# 붙이므로 logging.basicConfig 뒤에 부른다.
+setup_observability(app, default_service_name="validation-agent")
 
 
 @app.on_event("startup")

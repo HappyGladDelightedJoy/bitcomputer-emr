@@ -18,6 +18,8 @@ import com.example.bitcomputer.entity.ValidationJobStatus;
 import com.example.bitcomputer.model.PrescriptionRecommendRequestDTO;
 import com.example.bitcomputer.model.SavePrescriptionFeedbackRequestDTO;
 import com.example.bitcomputer.model.ValidationJobStartResponseDTO;
+import com.example.bitcomputer.observability.AuditEvents;
+import com.example.bitcomputer.observability.BusinessSpan;
 import com.example.bitcomputer.service.AgentService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -86,11 +88,16 @@ public class AgentServiceImpl implements AgentService {
         // DR 구성에는 RabbitMQ 도 검증 에이전트도 없다. job 을 저장한 뒤 발행에
         // 실패하면 PENDING 이 영원히 남으므로, 그 앞에서 끊는다.
         aiFeatures.requireEnabled();
+        BusinessSpan.operation("validation_job.start");
         History currentHistory = resolveCurrentHistory(request);
         Patient patient = patientRepository.findById(currentHistory.getPatientId())
-                .orElseThrow(() -> new EntityNotFoundException(
-                        "Patient not found with id " + currentHistory.getPatientId()));
+                .orElseThrow(() -> {
+                    denyLink("PATIENT_NOT_FOUND");
+                    return new EntityNotFoundException(
+                            "Patient not found with id " + currentHistory.getPatientId());
+                });
         String jobId = UUID.randomUUID().toString();
+        BusinessSpan.job("validation", jobId);
         Map<String, Object> payload = buildValidationJobPayload(jobId, currentHistory, patient, request);
 
         ValidationJob job = new ValidationJob();
@@ -104,7 +111,10 @@ public class AgentServiceImpl implements AgentService {
         job.setRequestPayloadJson(toJson(payload));
         validationJobRepository.save(job);
 
+        // 발행 스팬과 traceparent 헤더는 에이전트(rabbitmq-2.7 ChannelPublishAdvice)가 만든다.
         rabbitTemplate.convertAndSend(validationRequestQueue, payload);
+        BusinessSpan.jobStatus("PENDING");
+        BusinessSpan.success();
         log.info("AI 처방 추천/검증 job 발행 - jobId={} historyId={}", jobId, currentHistory.getId());
 
         return ValidationJobStartResponseDTO.builder()
@@ -228,18 +238,34 @@ public class AgentServiceImpl implements AgentService {
     private History resolveCurrentHistory(PrescriptionRecommendRequestDTO request) {
         if (request.getHistoryId() != null) {
             return historyRepository.findById(request.getHistoryId())
-                    .orElseThrow(() -> new EntityNotFoundException(
-                            "History not found with id " + request.getHistoryId()));
+                    .orElseThrow(() -> {
+                        denyLink("HISTORY_NOT_FOUND");
+                        return new EntityNotFoundException(
+                                "History not found with id " + request.getHistoryId());
+                    });
         }
         if (request.getHistoryDiagnoseId() != null) {
             HistoryDiagnose hd = historyDiagnoseRepository.findById(request.getHistoryDiagnoseId())
-                    .orElseThrow(() -> new EntityNotFoundException(
-                            "HistoryDiagnose not found with id " + request.getHistoryDiagnoseId()));
+                    .orElseThrow(() -> {
+                        denyLink("HISTORY_DIAGNOSE_NOT_FOUND");
+                        return new EntityNotFoundException(
+                                "HistoryDiagnose not found with id " + request.getHistoryDiagnoseId());
+                    });
             return historyRepository.findById(hd.getHistoryId())
-                    .orElseThrow(() -> new EntityNotFoundException(
-                            "History not found with id " + hd.getHistoryId()));
+                    .orElseThrow(() -> {
+                        denyLink("HISTORY_NOT_FOUND");
+                        return new EntityNotFoundException(
+                                "History not found with id " + hd.getHistoryId());
+                    });
         }
+        denyLink("HISTORY_REFERENCE_MISSING");
         throw new IllegalArgumentException("history_id 또는 history_diagnose_id 중 하나는 필수입니다.");
+    }
+
+    /** 추천 요청이 가리키는 진료 기록·환자 연결이 끊긴 경우. 예외는 호출한 자리에서 기존대로 던진다. */
+    private static void denyLink(String reasonCode) {
+        AuditEvents.linkDenied("AI_PRESCRIPTION_RECOMMEND", reasonCode);
+        BusinessSpan.failure(reasonCode);
     }
 
     @Override
@@ -248,6 +274,7 @@ public class AgentServiceImpl implements AgentService {
         if (request.getHistoryId() == null || request.getFeedbackItems() == null || request.getFeedbackItems().isEmpty()) {
             throw new IllegalArgumentException("historyId and feedbackItems are required");
         }
+        BusinessSpan.operation("treatment.prescription_feedback_save");
 
         boolean hasMissed = request.getFeedbackItems().stream().anyMatch(i -> "missed".equals(i.getStatus()));
         boolean hasAiStatuses = request.getFeedbackItems().stream()
@@ -279,6 +306,8 @@ public class AgentServiceImpl implements AgentService {
                 })
                 .collect(Collectors.toList());
         prescriptionFeedbackRepository.saveAll(entities);
+        BusinessSpan.itemCount(entities.size());
+        BusinessSpan.success();
         try {
             prescriptionAgentClient.saveFeedbackToGraph(request);
         } catch (Exception e) {

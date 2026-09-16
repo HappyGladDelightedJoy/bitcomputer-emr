@@ -5,6 +5,7 @@ import com.example.bitcomputer.model.RadiologyAnalysisResponseDTO;
 import com.example.bitcomputer.model.RadiologyReportRequestDTO;
 import com.example.bitcomputer.service.RadiologyReportService;
 import com.example.bitcomputer.util.ImageStorageUtil;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -15,6 +16,7 @@ import java.time.LocalDate;
 import java.util.Date;
 import java.util.Map;
 
+@Slf4j
 @RestController
 @RequestMapping("/api/radiology")
 public class RadiologyReportController {
@@ -152,7 +154,8 @@ public class RadiologyReportController {
             return ResponseEntity.status(e.getStatusCode())
                     .body(Map.of("error", e.getReason() != null ? e.getReason() : "처리 중 오류가 발생했습니다."));
         } catch (Exception e) {
-            e.printStackTrace();
+            // stderr 직접 출력은 JSON 로그 형식을 깨고 trace_id 도 붙지 않아 로거로 남긴다.
+            log.error("영상판독 요청 처리 오류", e);
             String errorMessage = e.getMessage() != null ? e.getMessage() : "처리 중 오류가 발생했습니다.";
             if (e.getCause() != null) {
                 errorMessage += " (" + e.getCause().getMessage() + ")";

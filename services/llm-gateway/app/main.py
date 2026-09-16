@@ -31,6 +31,7 @@ from app.providers.base import (
     UpstreamRequest,
     facts_for,
 )
+from app.observability import set_current_span_attributes, setup_observability, start_span
 from app.upstream import UpstreamError, call_upstream
 
 logger = logging.getLogger("llm-gateway")
@@ -64,6 +65,17 @@ def _configure_logging() -> None:
 _configure_logging()
 
 app = FastAPI(title="LLM Gateway", version="0.2.0")
+# OTEL_EXPORTER_OTLP_ENDPOINT 가 없으면 아무것도 하지 않는다(app/observability.py).
+# JSON 로그는 이미 핸들러가 있는 로거에만 입히고 루트는 건드리지 않는다 -
+# _configure_logging 과 같은 이유로, 루트를 만지면 httpx 같은 서드파티 로거가 따라온다.
+# httpx 계측은 끈다. SigV4 로 서명한 요청과 외부 상류에 traceparent 를 끼우지 않으려고
+# 상류 호출 스팬(llm.upstream)은 아래 라우트에서 코드로 연다.
+setup_observability(
+    app,
+    default_service_name="llm-gateway",
+    instrument_httpx=False,
+    json_loggers=("llm-gateway", "uvicorn", "uvicorn.access"),
+)
 
 SETTINGS: Settings = load_settings()
 # 여기서 던지지 않는다. 설정이 깨졌다고 컨테이너가 크래시 루프에 빠지면
@@ -155,12 +167,22 @@ async def chat_completions(request: Request) -> JSONResponse:
 
     async with make_upstream_client(timeout=settings.timeout_seconds) as client:
         try:
-            raw_body, attempts = await call_upstream(
-                client,
-                request=upstream_request,
-                max_retries=settings.max_retries,
-                sleep=asyncio.sleep,
-            )
+            # 요청 헤더·본문은 싣지 않는다. 실패하면 start_span 이 예외 타입만 남기고 다시 올린다.
+            with start_span(
+                "llm.upstream",
+                kind="client",
+                attributes={
+                    "llm.provider": execution.provider,
+                    "server.address": execution.upstream_host,
+                    "gen_ai.request.model": sent_model,
+                },
+            ):
+                raw_body, attempts = await call_upstream(
+                    client,
+                    request=upstream_request,
+                    max_retries=settings.max_retries,
+                    sleep=asyncio.sleep,
+                )
         except UpstreamError as exc:
             _log_record(
                 settings=settings,
@@ -202,5 +224,31 @@ async def chat_completions(request: Request) -> JSONResponse:
     return JSONResponse(status_code=200, content=body)
 
 
+# 계측 레코드를 현재 서버 스팬 속성으로도 옮긴다. 의미 규약 이름(gen_ai.*)이 있으면 그것을 쓴다.
+# 옮기지 않는 키:
+# - failureDetail: 상류 응답 본문을 300자까지 담아 프롬프트나 모델 원문이 섞일 수 있다.
+# - authMode: 제공자마다 고정이라 llm.provider 로 알 수 있고, 자격증명 종류를 퍼뜨릴 이유가 없다.
+# - latencyMs: 스팬이 이미 시작·끝 시각을 가진다.
+_SPAN_ATTRIBUTE_KEYS = {
+    "provider": "llm.provider",
+    "providerConfigured": "llm.provider_configured",
+    "upstreamHost": "llm.upstream_host",
+    "model": "gen_ai.request.model",
+    "caller": "llm.caller",
+    "inputTokens": "gen_ai.usage.input_tokens",
+    "outputTokens": "gen_ai.usage.output_tokens",
+    "attempts": "llm.attempts",
+    "outcome": "llm.outcome",
+    "upstreamStatus": "llm.upstream_status",
+    "paramNotes": "llm.param_notes",
+    "estimatedCostUsd": "llm.estimated_cost_usd",
+}
+
+
 def _log_record(**kwargs: Any) -> None:
-    logger.info(json.dumps(build_record(**kwargs), ensure_ascii=False))
+    record = build_record(**kwargs)
+    logger.info(json.dumps(record, ensure_ascii=False))
+    # 트레이싱이 꺼져 있으면 현재 스팬이 기록하지 않는 스팬이라 아무 일도 없다.
+    set_current_span_attributes(
+        {attr: record.get(key) for key, attr in _SPAN_ATTRIBUTE_KEYS.items()}
+    )

@@ -5,6 +5,8 @@ import com.example.bitcomputer.Repository.ValidationResultRepository;
 import com.example.bitcomputer.entity.History;
 import com.example.bitcomputer.entity.ValidationResult;
 import com.example.bitcomputer.model.ValidationResultDTO;
+import com.example.bitcomputer.observability.AuditEvents;
+import com.example.bitcomputer.observability.BusinessSpan;
 import jakarta.persistence.EntityNotFoundException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -33,9 +35,16 @@ public class ValidationResultController {
     public ResponseEntity<List<ValidationResultDTO>> getValidationResults(
             @PathVariable int historyId,
             @RequestParam("employeeId") int employeeId) {
+        BusinessSpan.operation("validation_result.view");
         History history = historyRepository.findById(historyId)
-                .orElseThrow(() -> new EntityNotFoundException("History not found with id " + historyId));
+                .orElseThrow(() -> {
+                    AuditEvents.linkDenied("VALIDATION_RESULTS_VIEW", "HISTORY_NOT_FOUND");
+                    BusinessSpan.failure("HISTORY_NOT_FOUND");
+                    return new EntityNotFoundException("History not found with id " + historyId);
+                });
         if (history.getEmployeeId() != employeeId) {
+            AuditEvents.linkDenied("VALIDATION_RESULTS_VIEW", "EMPLOYEE_NOT_HISTORY_OWNER");
+            BusinessSpan.failure("EMPLOYEE_NOT_HISTORY_OWNER");
             throw new org.springframework.security.access.AccessDeniedException("Forbidden");
         }
 
@@ -44,6 +53,7 @@ public class ValidationResultController {
                 .stream()
                 .map(this::toDto)
                 .toList();
+        BusinessSpan.success();
         return ResponseEntity.ok(results);
     }
 

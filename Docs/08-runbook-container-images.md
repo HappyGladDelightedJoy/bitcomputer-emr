@@ -40,7 +40,7 @@ done
 
 | compose 서비스 | 빌드 컨텍스트 | 베이스 | 포트 | 크기 |
 |---|---|---|---|---|
-| `spring-boot` | `apps/api` | `eclipse-temurin:23-jdk` → `23-jre` | 8080 | 608MB |
+| `spring-boot` | `apps/api` | `eclipse-temurin:23-jdk` → `23-jre` | 8080 | 608MB (OTel 에이전트로 약 25MB 늘었다) |
 | `frontend` | `apps/web` | `node:22-slim` (3단계) | 3000 | 1.72GB |
 | `llm-gateway` | `services/llm-gateway` | `python:3.11-slim` | 8003 | 259MB |
 | `prescription-api` | `services/prescription` | `python:3.11-slim` | 8001 | 565MB |
@@ -328,6 +328,42 @@ docker logs <컨테이너이름> --tail 30
 ```
 
 `Exited (0)` 은 정상 종료다 — `bit-arango-init` 은 항상 이 상태다. `Exited (1)`·`Exited (137)`(OOM)·`Exited (143)`(SIGTERM)이 조사 대상이다.
+
+### JSON 로그와 OTel 에이전트
+
+`spring-boot` 이미지에는 OpenTelemetry 자바 에이전트가 `/opt/otel/opentelemetry-javaagent.jar` 로 들어 있다. **들어 있기만 하고 꺼져 있다.** `JAVA_TOOL_OPTIONS` 에 `-javaagent` 가 없으면 JVM 이 읽지 않으므로, compose·DR 은 전과 똑같이 뜨고 로그도 사람이 읽는 텍스트다.
+
+켜는 env 는 세 개다:
+
+| env | 값 | 하는 일 |
+|---|---|---|
+| `JAVA_TOOL_OPTIONS` | `-javaagent:/opt/otel/opentelemetry-javaagent.jar` | 에이전트를 붙인다. 기존 값이 있으면 뒤에 이어 붙인다 |
+| `LOGGING_STRUCTURED_FORMAT_CONSOLE` | `logstash` | 콘솔 로그를 한 줄 한 JSON 으로 바꾼다. 에이전트가 붙어 있으면 `trace_id`·`span_id`·`trace_flags` 가 최상위 키로 나간다 |
+| `SPRING_JPA_SHOW_SQL` | `false` | show-sql 이 여러 줄 SQL 을 `System.out` 으로 찍어 JSON 줄을 깨뜨리는 것을 막는다 |
+
+배포에서는 손으로 넣지 않는다. gitops `charts/bitcomputer` 의 `observability` 스위치(전역과 앱별 둘 다 켜졌을 때)가 세 값을 함께 넣는다.
+
+로컬에서 수집기 없이 에이전트만 붙이면 내보내기 실패 경고가 주기적으로 찍힌다. 로그 형식만 보려면 `OTEL_TRACES_EXPORTER=none`, `OTEL_METRICS_EXPORTER=none`, `OTEL_LOGS_EXPORTER=none` 을 같이 준다.
+
+감사 이벤트는 `logger_name=emr.audit` 줄로 나가고, `event_type` 이 `audit` 또는 `link_validation` 이다. JSON 로 켜 두면 이 두 키로 걸러 볼 수 있다.
+
+감사 이벤트의 `correlation_id` 는 `trace_id` 가 아니다. 서버가 요청마다 만든 UUID 라서 한 요청의 감사 이벤트끼리만 묶인다. 클라이언트가 보낸 `traceparent` 가 트레이스의 부모가 되므로, 그 값으로 감사 기록을 묶지 않으려고 둘을 나눴다. 트레이스와는 같은 줄의 `trace_id` 로 잇는다.
+
+이미지에 든 에이전트 버전 확인:
+
+```bash
+docker run --rm --entrypoint java bitcomputer-spring-boot:local -jar /opt/otel/opentelemetry-javaagent.jar
+# 2.31.1
+```
+
+#### 에이전트를 올리는 절차
+
+버전·주소·sha256 은 `apps/api/observability/versions.json` 한 곳에만 있다. `build.gradle` 의 `otelAgent` 태스크가 이 파일을 읽어 jar 를 받고 sha256 이 다르면 빌드를 멈춘다.
+
+1. `version`·`url`·`sha256`·`opentelemetryJava` 네 값을 **함께** 바꾼다. `url` 의 태그(`v<version>`)가 `version` 과 같아야 `ObservabilityVersionsTest` 가 통과한다.
+2. `sha256` 은 GitHub 릴리스 페이지의 `opentelemetry-javaagent.jar` asset digest 와 대조한다. 받은 파일로 직접 계산한 값만 믿지 않는다.
+3. `opentelemetryJava` 는 그 에이전트가 빌드된 opentelemetry-java 버전이다(릴리스 노트에 적혀 있다). 앱의 `opentelemetry-api` 가 이 값으로 고정되므로, 틀리게 두면 앱이 붙인 스팬 속성이 조용히 사라진다.
+4. `cd apps/api && ./gradlew --no-daemon otelAgent` 로 받기와 대조가 통과하는지 본다.
 
 ---
 

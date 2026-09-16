@@ -5,6 +5,8 @@ import com.example.bitcomputer.Repository.ValidationResultRepository;
 import com.example.bitcomputer.entity.ValidationJob;
 import com.example.bitcomputer.entity.ValidationJobStatus;
 import com.example.bitcomputer.entity.ValidationResult;
+import com.example.bitcomputer.observability.AuditEvents;
+import com.example.bitcomputer.observability.BusinessSpan;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -15,6 +17,7 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Map;
+import java.util.Optional;
 
 @Slf4j
 /**
@@ -41,14 +44,25 @@ public class ValidationJobResultConsumer {
 
     @RabbitListener(queues = "${validation.rabbitmq.result-queue:validation.prescription.result}")
     public void consume(Map<String, Object> message) {
+        // 부모 컨텍스트는 에이전트 spring-rabbit 계측이 메시지 헤더에서 꺼낸다. 워커가 헤더를
+        // 넣지 않으면(구 이미지) 이 소비 스팬은 새 트레이스로 시작한다.
+        // last_error 는 워커가 보낸 문장이라 스팬 속성·로그에 넣지 않는다.
         String jobId = String.valueOf(message.get("jobId"));
-        ValidationJob job = validationJobRepository.findByJobId(jobId)
-                .orElseThrow(() -> new IllegalStateException("ValidationJob not found: " + jobId));
+        BusinessSpan.operation("validation_job.result");
+        BusinessSpan.job("validation", jobId);
+        Optional<ValidationJob> found = validationJobRepository.findByJobId(jobId);
+        if (found.isEmpty()) {
+            AuditEvents.linkDeniedForJob("VALIDATION_JOB_RESULT", "JOB_NOT_FOUND", jobId);
+            BusinessSpan.failure("JOB_NOT_FOUND");
+            throw new IllegalStateException("ValidationJob not found: " + jobId);
+        }
+        ValidationJob job = found.get();
         String status = String.valueOf(message.getOrDefault("status", ""));
         if ("RUNNING".equals(status)) {
             job.setStatus(ValidationJobStatus.RUNNING);
             job.setStartedAt(LocalDateTime.now(SEOUL_ZONE));
             validationJobRepository.save(job);
+            BusinessSpan.jobStatus("RUNNING");
             return;
         }
         if ("FAILED".equals(status)) {
@@ -56,6 +70,7 @@ public class ValidationJobResultConsumer {
             job.setLastError(String.valueOf(message.getOrDefault("error", "validation agent failed")));
             job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
             validationJobRepository.save(job);
+            BusinessSpan.jobStatus("FAILED");
             return;
         }
 
@@ -66,6 +81,8 @@ public class ValidationJobResultConsumer {
             job.setLastError("validation result payload is empty");
             job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
             validationJobRepository.save(job);
+            BusinessSpan.jobStatus("FAILED");
+            BusinessSpan.failure("RESULT_PAYLOAD_EMPTY");
             return;
         }
 
@@ -84,6 +101,8 @@ public class ValidationJobResultConsumer {
         job.setLastError(null);
         job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
         validationJobRepository.save(job);
+        BusinessSpan.jobStatus("DONE");
+        BusinessSpan.success();
         log.info("검증 job 결과 저장 완료 - jobId={} resultId={}", jobId, saved.getId());
     }
 

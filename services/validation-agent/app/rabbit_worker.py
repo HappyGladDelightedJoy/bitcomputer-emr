@@ -18,6 +18,7 @@ tests/test_rabbit_worker.py 의 모듈 docstring 에 있다.
   스레드에서** 한다 — `BlockingConnection` 은 스레드 안전하지 않다.
 - 그와 별개로 `run_validation_agent` 가 전역 예산을 갖는다(app/deadline.py).
   폴링은 연결을 살려 둘 뿐 작업을 멈추지는 못한다.
+- 트레이스 컨텍스트는 요청 헤더에서 이어받아 워커 스레드에 붙이고 결과 발행에 다시 싣는다.
 """
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ from typing import Any, Callable, Dict, Optional
 
 import pika
 
+from . import observability
 from .agent import run_validation_agent
 from .models import ValidationAgentRequest
 
@@ -113,6 +115,7 @@ def handle_delivery(
     body: bytes,
     result_queue: str,
     runner: Optional[JobRunner] = None,
+    properties: Any = None,
 ) -> None:
     """메시지 하나를 처리한다. 이 함수는 연결 스레드에서만 불린다.
 
@@ -121,53 +124,72 @@ def handle_delivery(
     ack 를 워커 스레드에서 하면 프레임이 뒤섞인다.
     """
     run = runner or run_validation_agent
-    job_id = ""
-    try:
-        payload: Dict[str, Any] = json.loads(body.decode("utf-8"))
-        job_id = str(payload.get("jobId") or "")
-    except Exception as exc:  # noqa: BLE001
-        # 본문 파싱 실패가 콜백 밖으로 나가면 재접속 -> 재전달 -> 같은 본문이
-        # 또 실패하는 무한 루프가 된다. 여기서 정직하게 실패로 보고하고 ack 한다.
-        logger.error("RabbitMQ 메시지 본문 파싱 실패 - %s: %s", type(exc).__name__, exc)
-        _publish(channel, result_queue, {
-            "jobId": job_id, "status": "FAILED", "error": f"본문 파싱 실패: {exc}",
-        })
-        channel.basic_ack(delivery_tag=method.delivery_tag)
-        return
-
-    _publish(channel, result_queue, {"jobId": job_id, "status": "RUNNING"})
-
-    outcome: Dict[str, Any] = {}
-
-    def _work() -> None:
+    request_queue = str(getattr(method, "routing_key", "") or os.environ.get(
+        "VALIDATION_RABBITMQ_REQUEST_QUEUE", "validation.prescription.request"))
+    with observability.consume_job_span("validation", request_queue, method, properties) as span:
+        job_id = ""
         try:
-            request = ValidationAgentRequest(**payload)
-            outcome["result"] = run(request).model_dump()
+            payload: Dict[str, Any] = json.loads(body.decode("utf-8"))
+            job_id = str(payload.get("jobId") or "")
         except Exception as exc:  # noqa: BLE001
-            outcome["error"] = exc
+            # 본문 파싱 실패가 콜백 밖으로 나가면 재접속 -> 재전달 -> 같은 본문이
+            # 또 실패하는 무한 루프가 된다. 여기서 정직하게 실패로 보고하고 ack 한다.
+            span.set_attributes({"emr.job.stage": "parse", "emr.job.result": "FAILED"})
+            observability.mark_error(span, exc)
+            logger.error("RabbitMQ 메시지 본문 파싱 실패 - %s: %s", type(exc).__name__, exc)
+            _publish(channel, result_queue, {
+                "jobId": job_id, "status": "FAILED", "error": f"본문 파싱 실패: {exc}",
+            })
+            channel.basic_ack(delivery_tag=method.delivery_tag)
+            return
 
-    worker = threading.Thread(target=_work, name=f"validation-job-{job_id or 'unknown'}", daemon=True)
-    started = time.monotonic()
-    worker.start()
-    pump_until_done(connection, worker)
-    elapsed = time.monotonic() - started
+        if job_id:
+            span.set_attribute("emr.job.id", job_id)
+        span.set_attribute("emr.job.stage", "run")
+        _publish(channel, result_queue, {"jobId": job_id, "status": "RUNNING"})
 
-    if "error" in outcome:
-        exc = outcome["error"]
-        logger.error(
-            "RabbitMQ validation job failed and will be discarded - jobId=%s, "
-            "elapsedSeconds=%.1f, exceptionType=%s, exceptionMessage=%s. Message is being "
-            "acked and dropped (no retry, no dead-letter queue); this is a known gap to be "
-            "addressed in the ValidationAgent redesign.",
-            job_id, elapsed, type(exc).__name__, str(exc), exc_info=exc,
-        )
-        _publish(channel, result_queue, {"jobId": job_id, "status": "FAILED", "error": str(exc)})
-    else:
-        logger.info("RabbitMQ validation job done - jobId=%s, elapsedSeconds=%.1f", job_id, elapsed)
-        _publish(channel, result_queue, {
-            "jobId": job_id, "status": "DONE", "result": outcome["result"],
-        })
-    channel.basic_ack(delivery_tag=method.delivery_tag)
+        outcome: Dict[str, Any] = {}
+        # 컨텍스트는 스레드마다 따로라 워커 스레드에 소비 스팬을 직접 붙인다. 안 붙이면
+        # 파이프라인 단계 이벤트와 httpx 스팬이 이 트레이스 밖으로 떨어진다.
+        job_context = observability.current_context()
+
+        def _work() -> None:
+            token = observability.attach_context(job_context)
+            try:
+                request = ValidationAgentRequest(**payload)
+                outcome["result"] = run(request).model_dump()
+            except Exception as exc:  # noqa: BLE001
+                outcome["error"] = exc
+            finally:
+                observability.detach_context(token)
+
+        worker = threading.Thread(target=_work, name=f"validation-job-{job_id or 'unknown'}", daemon=True)
+        started = time.monotonic()
+        worker.start()
+        pump_until_done(connection, worker)
+        elapsed = time.monotonic() - started
+
+        if "error" in outcome:
+            exc = outcome["error"]
+            span.set_attribute("emr.job.result", "FAILED")
+            observability.mark_error(span, exc)
+            # 예외 메시지는 로그에 싣지 않는다. pydantic ValidationError 의 input_value 에
+            # 증상·처방 원문이 섞인다. 타입과 스택 프레임만 남긴다.
+            logger.error(
+                "RabbitMQ validation job failed and will be discarded - jobId=%s, "
+                "elapsedSeconds=%.1f, exceptionType=%s. Message is being "
+                "acked and dropped (no retry, no dead-letter queue); this is a known gap to be "
+                "addressed in the ValidationAgent redesign.",
+                job_id, elapsed, type(exc).__name__, exc_info=exc,
+            )
+            _publish(channel, result_queue, {"jobId": job_id, "status": "FAILED", "error": str(exc)})
+        else:
+            span.set_attributes({"emr.job.stage": "publish", "emr.job.result": "DONE"})
+            logger.info("RabbitMQ validation job done - jobId=%s, elapsedSeconds=%.1f", job_id, elapsed)
+            _publish(channel, result_queue, {
+                "jobId": job_id, "status": "DONE", "result": outcome["result"],
+            })
+        channel.basic_ack(delivery_tag=method.delivery_tag)
 
 
 def _consume_forever() -> None:
@@ -181,8 +203,8 @@ def _consume_forever() -> None:
             channel.queue_declare(queue=result_queue, durable=True)
             channel.basic_qos(prefetch_count=1)
 
-            def callback(ch, method, _properties, body: bytes) -> None:
-                handle_delivery(connection, ch, method, body, result_queue)
+            def callback(ch, method, properties, body: bytes) -> None:
+                handle_delivery(connection, ch, method, body, result_queue, properties=properties)
 
             channel.basic_consume(queue=request_queue, on_message_callback=callback)
             logger.info("RabbitMQ validation worker started - queue=%s", request_queue)
@@ -193,9 +215,15 @@ def _consume_forever() -> None:
 
 
 def _publish(channel: Any, queue: str, message: Dict[str, Any]) -> None:
-    channel.basic_publish(
-        exchange="",
-        routing_key=queue,
-        body=json.dumps(message, ensure_ascii=False).encode("utf-8"),
-        properties=pika.BasicProperties(content_type="application/json", delivery_mode=2),
-    )
+    with observability.publish_span(queue, str(message.get("status") or "")):
+        channel.basic_publish(
+            exchange="",
+            routing_key=queue,
+            body=json.dumps(message, ensure_ascii=False).encode("utf-8"),
+            properties=pika.BasicProperties(
+                content_type="application/json",
+                delivery_mode=2,
+                # 트레이싱이 꺼져 있으면 None 이라 메시지 속성이 지금과 같다.
+                headers=observability.inject_amqp_headers(),
+            ),
+        )

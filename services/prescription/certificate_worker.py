@@ -12,6 +12,9 @@ publish/ack 는 연결 스레드에서만 한다. 예산(CERTIFICATE_JOB_BUDGET_
 
 이 모듈은 prescription-api 와 같은 이미지에 들어간다. CERTIFICATE_RABBITMQ_ENABLED
 가 true 인 컨테이너(certificate-api)만 워커를 띄운다.
+
+트레이스 컨텍스트는 요청 헤더에서 이어받아 워커 스레드에 붙이고 결과 발행에 다시
+싣는다(observability.py). 꺼져 있으면 결과 메시지의 headers 는 지금처럼 None 이다.
 """
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ from typing import Any, Callable, Dict, Optional
 
 import pika
 
+import observability
 from certificate_api import CertificateGenerateRequest, run_certificate_generation
 
 logger = logging.getLogger("certificate_api.rabbit")
@@ -96,49 +100,69 @@ def handle_delivery(
     body: bytes,
     result_queue: str,
     runner: Optional[JobRunner] = None,
+    properties: Any = None,
 ) -> None:
     """메시지 하나. 연결 스레드에서만 불린다.
     순서가 계약이다: RUNNING publish -> 워커 스레드 + 펌프 -> 결과 publish -> ack.
     """
     run = runner or _default_runner
-    job_id = ""
-    try:
-        payload: Dict[str, Any] = json.loads(body.decode("utf-8"))
-        job_id = str(payload.get("jobId") or "")
-    except Exception as exc:  # noqa: BLE001
-        logger.error("certificate job 본문 파싱 실패 - %s: %s", type(exc).__name__, exc)
-        _publish(channel, result_queue, {"jobId": job_id, "status": "FAILED", "error": f"본문 파싱 실패: {exc}"})
-        channel.basic_ack(delivery_tag=method.delivery_tag)
-        return
-
-    _publish(channel, result_queue, {"jobId": job_id, "status": "RUNNING"})
-
-    outcome: Dict[str, Any] = {}
-
-    def _work() -> None:
+    request_queue = str(getattr(method, "routing_key", "") or os.environ.get(
+        "CERTIFICATE_RABBITMQ_REQUEST_QUEUE", "certificate.document.request"))
+    with observability.consume_job_span("certificate", request_queue, method, properties) as span:
+        job_id = ""
         try:
-            outcome["result"] = run(payload)
+            payload: Dict[str, Any] = json.loads(body.decode("utf-8"))
+            job_id = str(payload.get("jobId") or "")
         except Exception as exc:  # noqa: BLE001
-            outcome["error"] = exc
+            span.set_attributes({"emr.job.stage": "parse", "emr.job.result": "FAILED"})
+            observability.mark_error(span, exc)
+            logger.error("certificate job 본문 파싱 실패 - %s: %s", type(exc).__name__, exc)
+            _publish(channel, result_queue, {"jobId": job_id, "status": "FAILED", "error": f"본문 파싱 실패: {exc}"})
+            channel.basic_ack(delivery_tag=method.delivery_tag)
+            return
 
-    worker = threading.Thread(target=_work, name=f"certificate-job-{job_id or 'unknown'}", daemon=True)
-    started = time.monotonic()
-    worker.start()
-    pump_until_done(connection, worker)
-    elapsed = time.monotonic() - started
+        if job_id:
+            span.set_attribute("emr.job.id", job_id)
+        span.set_attribute("emr.job.stage", "run")
+        _publish(channel, result_queue, {"jobId": job_id, "status": "RUNNING"})
 
-    if "error" in outcome:
-        exc = outcome["error"]
-        logger.error(
-            "certificate job failed and will be discarded - jobId=%s elapsedSeconds=%.1f %s: %s "
-            "(acked, no retry, no DLQ - same known gap as validation worker)",
-            job_id, elapsed, type(exc).__name__, exc, exc_info=exc,
-        )
-        _publish(channel, result_queue, {"jobId": job_id, "status": "FAILED", "error": str(exc)})
-    else:
-        logger.info("certificate job done - jobId=%s elapsedSeconds=%.1f", job_id, elapsed)
-        _publish(channel, result_queue, {"jobId": job_id, "status": "DONE", "result": outcome["result"]})
-    channel.basic_ack(delivery_tag=method.delivery_tag)
+        outcome: Dict[str, Any] = {}
+        # 새 스레드는 컨텍스트를 물려받지 않는다. 소비 스팬을 직접 붙여야 게이트웨이
+        # 호출과 진단서 스팬이 같은 트레이스에 남는다.
+        job_context = observability.current_context()
+
+        def _work() -> None:
+            token = observability.attach_context(job_context)
+            try:
+                outcome["result"] = run(payload)
+            except Exception as exc:  # noqa: BLE001
+                outcome["error"] = exc
+            finally:
+                observability.detach_context(token)
+
+        worker = threading.Thread(target=_work, name=f"certificate-job-{job_id or 'unknown'}", daemon=True)
+        started = time.monotonic()
+        worker.start()
+        pump_until_done(connection, worker)
+        elapsed = time.monotonic() - started
+
+        if "error" in outcome:
+            exc = outcome["error"]
+            span.set_attribute("emr.job.result", "FAILED")
+            observability.mark_error(span, exc)
+            # 예외 메시지는 로그에 싣지 않는다. pydantic 오류의 input_value 나 게이트웨이
+            # 오류 content 에 환자 이름이 섞인다. 발행하는 error 는 Spring 계약이라 그대로 둔다.
+            logger.error(
+                "certificate job failed and will be discarded - jobId=%s elapsedSeconds=%.1f exceptionType=%s "
+                "(acked, no retry, no DLQ - same known gap as validation worker)",
+                job_id, elapsed, type(exc).__name__, exc_info=exc,
+            )
+            _publish(channel, result_queue, {"jobId": job_id, "status": "FAILED", "error": str(exc)})
+        else:
+            span.set_attributes({"emr.job.stage": "publish", "emr.job.result": "DONE"})
+            logger.info("certificate job done - jobId=%s elapsedSeconds=%.1f", job_id, elapsed)
+            _publish(channel, result_queue, {"jobId": job_id, "status": "DONE", "result": outcome["result"]})
+        channel.basic_ack(delivery_tag=method.delivery_tag)
 
 
 def _consume_forever() -> None:
@@ -152,8 +176,8 @@ def _consume_forever() -> None:
             channel.queue_declare(queue=result_queue, durable=True)
             channel.basic_qos(prefetch_count=1)
 
-            def callback(ch, method, _properties, body: bytes) -> None:
-                handle_delivery(connection, ch, method, body, result_queue)
+            def callback(ch, method, properties, body: bytes) -> None:
+                handle_delivery(connection, ch, method, body, result_queue, properties=properties)
 
             channel.basic_consume(queue=request_queue, on_message_callback=callback)
             logger.info("certificate worker started - queue=%s", request_queue)
@@ -164,9 +188,14 @@ def _consume_forever() -> None:
 
 
 def _publish(channel: Any, queue: str, message: Dict[str, Any]) -> None:
-    channel.basic_publish(
-        exchange="",
-        routing_key=queue,
-        body=json.dumps(message, ensure_ascii=False).encode("utf-8"),
-        properties=pika.BasicProperties(content_type="application/json", delivery_mode=2),
-    )
+    with observability.publish_span(queue, str(message.get("status") or "")):
+        channel.basic_publish(
+            exchange="",
+            routing_key=queue,
+            body=json.dumps(message, ensure_ascii=False).encode("utf-8"),
+            properties=pika.BasicProperties(
+                content_type="application/json",
+                delivery_mode=2,
+                headers=observability.inject_amqp_headers(),
+            ),
+        )
