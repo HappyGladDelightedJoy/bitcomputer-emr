@@ -30,6 +30,9 @@ description = 'BitComputer'
 ext['tomcat.version'] = '10.1.59'
 ext['spring-security.version'] = '6.5.9'
 ext['thymeleaf.version'] = '3.1.5.RELEASE'
+// Lettuce(spring-boot-starter-data-redis)가 끌어오는 netty-handler 가 CRITICAL(CVE-2026-75595)로
+// 잡혀 스캔 게이트가 막는다. Boot 3.5.6 관리 버전 대신 수정판을 고정한다. 4.1 계열 유지.
+ext['netty.version'] = '4.1.137.Final'
 
 // OpenTelemetry. 버전·주소·sha256 은 observability/versions.json 한 곳에만 둔다.
 //

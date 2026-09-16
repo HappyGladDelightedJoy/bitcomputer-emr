@@ -6,7 +6,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # OS deps for Pillow
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# 베이스 이미지의 Debian 보안 갱신을 받는다. python 슬림 이미지의 perl-base 가
+# CRITICAL(CVE-2026-13221 등, 수정판 5.40.1-6+deb13u1)로 잡혀 스캔 게이트가 막는다.
+# 베이스 태그가 아직 재빌드되지 않아 여기서 올린다. 같은 레이어에서 apt 목록을 지운다.
+RUN apt-get update && apt-get -y --no-install-recommends upgrade && apt-get install -y --no-install-recommends \
         libjpeg62-turbo zlib1g libpng16-16 \
     && rm -rf /var/lib/apt/lists/*
 
