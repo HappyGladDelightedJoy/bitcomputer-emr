@@ -133,6 +133,8 @@ async def chat_completions(request: Request) -> JSONResponse:
     except ProviderUnavailable as exc:
         # 상류로 나간 요청이 없다. 계측에는 그 사실이 그대로 남는다.
         _log_record(
+            diagnostic_error=exc,
+            diagnostic_code="CONFIGURATION_FAILED",
             settings=settings,
             model=str(normalized.get("model", settings.model)),
             caller=caller,
@@ -185,6 +187,8 @@ async def chat_completions(request: Request) -> JSONResponse:
                 )
         except UpstreamError as exc:
             _log_record(
+                diagnostic_error=exc,
+                diagnostic_code=exc.reason_code,
                 settings=settings,
                 model=sent_model,
                 caller=caller,
@@ -245,9 +249,15 @@ _SPAN_ATTRIBUTE_KEYS = {
 }
 
 
-def _log_record(**kwargs: Any) -> None:
+def _log_record(*, diagnostic_error: Exception | None = None,
+                diagnostic_code: str = "APP_LOG", **kwargs: Any) -> None:
+    from app.observability import diagnostic_extra
+
     record = build_record(**kwargs)
-    logger.info(json.dumps(record, ensure_ascii=False))
+    logger.info(json.dumps(record, ensure_ascii=False), extra=diagnostic_extra(
+        diagnostic_code, exception=diagnostic_error, dependency="llm", stage="upstream",
+        provider_code=getattr(diagnostic_error, "provider_code", None),
+        attempt=record.get("attempts"), http_status=record.get("upstreamStatus"), elapsed_ms=record.get("latencyMs")))
     # 트레이싱이 꺼져 있으면 현재 스팬이 기록하지 않는 스팬이라 아무 일도 없다.
     set_current_span_attributes(
         {attr: record.get(key) for key, attr in _SPAN_ATTRIBUTE_KEYS.items()}

@@ -140,6 +140,33 @@ async def test_api_key_not_in_error_detail():
                 sleep=_noop_sleep,
             )
     assert "super-secret-key" not in exc.value.detail
+    assert exc.value.reason_code == "UPSTREAM_AUTH_FAILED"
+
+
+@pytest.mark.parametrize("failure,code", [
+    (httpx.ReadTimeout, "UPSTREAM_TIMEOUT"),
+    (httpx.ConnectError, "UPSTREAM_CONNECTION_FAILED"),
+])
+async def test_network_diagnosis_is_a_code_not_an_exception_message(failure, code):
+    def handler(request):
+        raise failure("SYNTHETIC-PATIENT-AND-TOKEN", request=request)
+    async with _client(handler) as client:
+        with pytest.raises(UpstreamError) as exc:
+            await call_upstream(client, request=_request(), max_retries=0, sleep=_noop_sleep)
+    assert exc.value.reason_code == code
+    assert exc.value.attempts == 1
+
+
+@pytest.mark.parametrize("body,expected", [
+    ({"__type": "AccessDeniedException", "message": "SYNTHETIC-SECRET"}, "AccessDeniedException"),
+    ({"code": "ThrottlingException", "message": "SYNTHETIC-SECRET"}, "ThrottlingException"),
+    ({"code": "SYNTHETIC-SECRET", "message": "SYNTHETIC-SECRET"}, None),
+])
+async def test_only_registered_provider_error_code_is_kept(body, expected):
+    async with _client(lambda request: httpx.Response(403, json=body)) as client:
+        with pytest.raises(UpstreamError) as exc:
+            await call_upstream(client, request=_request(), max_retries=0, sleep=_noop_sleep)
+    assert exc.value.provider_code == expected
 
 
 async def test_non_json_2xx_body_becomes_upstream_error():

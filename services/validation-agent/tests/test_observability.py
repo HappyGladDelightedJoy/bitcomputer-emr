@@ -148,7 +148,7 @@ def test_json_log_keys_inside_and_outside_span(memory_tracing):
     record = logging.LogRecord("validation_agent", logging.INFO, __file__, 1, "job %s", ("done",), None)
 
     outside = json.loads(formatter.format(record))
-    assert set(outside) == {"timestamp", "level", "logger", "message"}
+    assert set(outside) == {"timestamp", "level", "logger", "message", "diagnostic"}
     assert outside["message"] == "job done"
     assert outside["level"] == "INFO"
     assert outside["logger"] == "validation_agent"
@@ -156,7 +156,7 @@ def test_json_log_keys_inside_and_outside_span(memory_tracing):
 
     with observability.start_span("job") as span:
         inside = json.loads(formatter.format(record))
-    assert set(inside) == {"timestamp", "level", "logger", "message", "trace_id", "span_id"}
+    assert set(inside) == {"timestamp", "level", "logger", "message", "trace_id", "span_id", "diagnostic"}
     assert inside["trace_id"] == format(span.get_span_context().trace_id, "032x")
     assert inside["span_id"] == format(span.get_span_context().span_id, "016x")
 
@@ -216,6 +216,31 @@ def test_plain_formatter_drops_exception_message():
     assert secret not in text
     assert "ValueError" in text
     assert "test_plain_formatter_drops_exception_message" in text
+
+
+def test_job_failed_keeps_top_level_error_type_and_stack(caplog):
+    # diagnostic() 이 exception 을 exc_info 로도 넘기지 않으면 record.exc_info 가 비어
+    # JsonLogFormatter 의 최상위 error.type/error.stack 이 만들어지지 않는다(회귀).
+    secret = "-".join(["SYNTHETIC", "PATIENT", "NAME"])
+    try:
+        raise ValueError(secret)
+    except ValueError as exc:
+        with caplog.at_level(logging.ERROR):
+            observability.diagnostic(logging.getLogger("validation_agent"), "JOB_FAILED",
+                                     level=logging.ERROR, exception=exc,
+                                     job_id="32443676-5a17-4a42-9a4f-559ceba972d3",
+                                     stage="run", dependency="application")
+    record = caplog.records[-1]
+    actual = json.loads(observability.JsonLogFormatter().format(record))
+    assert actual["diagnostic"]["code"] == "JOB_FAILED"
+    assert actual["error.type"] == "ValueError"
+    assert "error.stack" in actual
+    assert "test_job_failed_keeps_top_level_error_type_and_stack" in actual["error.stack"]
+    assert secret not in json.dumps(actual)
+
+    plain = observability.PlainLogFormatter().format(record)
+    assert secret not in plain
+    assert "ValueError" in plain
 
 
 def test_access_log_filter_scrubs_query_and_ids():

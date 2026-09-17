@@ -110,14 +110,14 @@ def test_service_name_env_wins_and_fallback(clean_otel_env, monkeypatch):
 def test_json_log_keys_inside_and_outside_span(memory_tracing):
     formatter = observability.JsonLogFormatter()
     outside = json.loads(formatter.format(_record("hello %s", ("x",))))
-    assert set(outside) == {"timestamp", "level", "logger", "message"}
+    assert set(outside) == {"timestamp", "level", "logger", "message", "diagnostic"}
     assert outside["message"] == "hello x"
     assert outside["timestamp"].endswith("Z")
 
     with observability.start_span("t") as span:
         inside = json.loads(formatter.format(_record("hello %s", ("x",))))
         ctx = span.get_span_context()
-    assert set(inside) == {"timestamp", "level", "logger", "message", "trace_id", "span_id"}
+    assert set(inside) == {"timestamp", "level", "logger", "message", "trace_id", "span_id", "diagnostic"}
     assert inside["trace_id"] == format(ctx.trace_id, "032x")
     assert inside["span_id"] == format(ctx.span_id, "016x")
 

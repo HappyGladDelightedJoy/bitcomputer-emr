@@ -116,7 +116,8 @@ def handle_delivery(
         except Exception as exc:  # noqa: BLE001
             span.set_attributes({"emr.job.stage": "parse", "emr.job.result": "FAILED"})
             observability.mark_error(span, exc)
-            logger.error("certificate job 본문 파싱 실패 - %s", type(exc).__name__)
+            observability.diagnostic(logger, "MQ_PAYLOAD_INVALID", level=logging.ERROR,
+                                     exception=exc, stage="parse", dependency="mq")
             _publish(channel, result_queue, {"jobId": job_id, "status": "FAILED", "error": f"본문 파싱 실패: {exc}"})
             channel.basic_ack(delivery_tag=method.delivery_tag)
             return
@@ -152,15 +153,15 @@ def handle_delivery(
             observability.mark_error(span, exc)
             # 예외 메시지는 로그에 싣지 않는다. pydantic 오류의 input_value 나 게이트웨이
             # 오류 content 에 환자 이름이 섞인다. 발행하는 error 는 Spring 계약이라 그대로 둔다.
-            logger.error(
-                "certificate job failed and will be discarded - jobId=%s elapsedSeconds=%.1f exceptionType=%s "
-                "(acked, no retry, no DLQ - same known gap as validation worker)",
-                job_id, elapsed, type(exc).__name__, exc_info=exc,
-            )
+            observability.diagnostic(logger, "JOB_FAILED", level=logging.ERROR, exception=exc,
+                                     job_id=job_id, stage="run", dependency="application",
+                                     attempt=observability.job_attempt(method, properties), retry_count=0,
+                                     elapsed_ms=elapsed * 1000)
             _publish(channel, result_queue, {"jobId": job_id, "status": "FAILED", "error": str(exc)})
         else:
             span.set_attributes({"emr.job.stage": "publish", "emr.job.result": "DONE"})
-            logger.info("certificate job done - jobId=%s elapsedSeconds=%.1f", job_id, elapsed)
+            observability.diagnostic(logger, "JOB_COMPLETED", job_id=job_id, stage="run",
+                                     attempt=observability.job_attempt(method, properties), elapsed_ms=elapsed * 1000)
             _publish(channel, result_queue, {"jobId": job_id, "status": "DONE", "result": outcome["result"]})
         channel.basic_ack(delivery_tag=method.delivery_tag)
 
@@ -180,10 +181,11 @@ def _consume_forever() -> None:
                 handle_delivery(connection, ch, method, body, result_queue, properties=properties)
 
             channel.basic_consume(queue=request_queue, on_message_callback=callback)
-            logger.info("certificate worker started - queue=%s", request_queue)
+            observability.diagnostic(logger, "JOB_STARTED", stage="connect", dependency="mq")
             channel.start_consuming()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("certificate worker connection failed, retrying: %s", type(exc).__name__)
+            observability.diagnostic(logger, "MQ_CONNECTION_RETRY", level=logging.WARNING,
+                                     exception=exc, stage="connect", dependency="mq", retry_delay_ms=5000)
             time.sleep(5)
 
 

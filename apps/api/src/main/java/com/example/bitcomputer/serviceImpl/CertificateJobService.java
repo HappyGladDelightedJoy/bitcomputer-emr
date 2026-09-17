@@ -1,5 +1,7 @@
 package com.example.bitcomputer.serviceImpl;
 
+import com.example.bitcomputer.observability.SafeDiagnostic;
+
 import com.example.bitcomputer.Repository.CertificateJobRepository;
 import com.example.bitcomputer.entity.CertificateJob;
 import com.example.bitcomputer.entity.CertificateJobStatus;
@@ -77,7 +79,8 @@ public class CertificateJobService {
         rabbitTemplate.convertAndSend(requestQueue, payload);
         BusinessSpan.jobStatus("PENDING");
         BusinessSpan.success();
-        log.info("진단서 job 발행 - jobId={}", jobId);
+        log.info("진단서 job 발행 - {}", SafeDiagnostic.event(SafeDiagnostic.Code.JOB_STARTED)
+                .job(jobId).dependency(SafeDiagnostic.Dependency.MQ).stage(SafeDiagnostic.Stage.PUBLISH));
 
         return CertificateJobStartResponseDTO.builder()
                 .jobId(jobId)

@@ -28,7 +28,7 @@ import java.time.Period;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.stream.Collectors;
-import com.example.bitcomputer.observability.SafeThrowable;
+import com.example.bitcomputer.observability.SafeDiagnostic;
 
 @Slf4j
 @Service
@@ -487,7 +487,8 @@ public class AgentDocumentServiceImpl implements AgentDocumentService {
             pdfFile.transferTo(dest);
             return certificateStoragePath + "/" + historyId + "/" + filename;
         } catch (IOException e) {
-            log.error("PDF 파일 저장 실패 - {}", SafeThrowable.describe(e));
+            log.error("PDF 파일 저장 실패 - {}", SafeDiagnostic.error(e).code(SafeDiagnostic.Code.FILE_STORAGE_FAILED)
+                    .dependency(SafeDiagnostic.Dependency.STORAGE).stage(SafeDiagnostic.Stage.SAVE));
             return null;
         }
     }

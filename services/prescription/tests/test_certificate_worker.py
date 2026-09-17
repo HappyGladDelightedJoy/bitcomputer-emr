@@ -244,7 +244,7 @@ def test_failed_job_records_type_not_message(memory_tracing, caplog):
         ensure_ascii=False,
     )
     assert patient_name not in dump
-    assert "exceptionType=RuntimeError" in caplog.records[0].getMessage()
+    assert json.loads(cw.observability.JsonLogFormatter().format(caplog.records[0]))["diagnostic"]["error_type"] == "RuntimeError"
     assert patient_name not in caplog.records[0].getMessage()
     assert ch.published[-1]["status"] == "FAILED"
     assert ch.acked == [7]
