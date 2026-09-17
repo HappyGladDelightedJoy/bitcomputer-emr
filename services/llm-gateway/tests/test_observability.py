@@ -13,6 +13,7 @@ memory_tracing 픽스처는 tests/conftest.py 에 있다.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import sys
@@ -143,6 +144,19 @@ def test_exception_message_never_logged():
     line = json.loads(out)
     assert line["error.type"] == "RuntimeError"
     assert "error.stack" in line
+
+
+def test_diagnostic_provider_code_only_accepts_closed_list():
+    # SAFE_PROVIDER_CODES 는 닫힌 목록이다 - "<아무거나>Exception" 정규식으로 통과시키지 않는다.
+    forged = observability._Diagnostic(
+        "UPSTREAM_FAILED", None, {"provider_code": "SyntheticSecretException"}
+    )
+    assert "provider_code" not in forged.fields
+
+    real = observability._Diagnostic(
+        "UPSTREAM_FAILED", None, {"provider_code": "ThrottlingException"}
+    )
+    assert real.fields["provider_code"] == "ThrottlingException"
 
 
 # ── 공통: 로그 위생(install_log_hygiene) ──────────────────────────
@@ -378,3 +392,64 @@ def test_json_logging_setup_leaves_root_untouched():
         # 다른 테스트가 보는 계측 줄 형식(평문 JSON 한 줄)을 되돌린다.
         for handler, formatter in saved:
             handler.setFormatter(formatter)
+
+
+def test_diagnostic_without_any_handler_never_reaches_last_resort_with_the_message(monkeypatch):
+    # 핸들러가 없는 로거는 logging.lastResort 로 떨어진다. 그 핸들러는 원문 traceback 을
+    # 찍으므로 exc_info 를 넘기면 예외 메시지가 stderr 로 샌다. 진단 JSON 만 나가야 한다.
+    root = logging.getLogger()
+    saved = root.handlers[:]
+    root.handlers = []
+    captured = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", captured)
+    try:
+        log = logging.getLogger("probe.no_handlers")
+        log.handlers = []
+        log.propagate = True
+        try:
+            raise RuntimeError("PATIENT_SECRET_NAME")
+        except RuntimeError as exc:
+            observability.diagnostic(log, "JOB_FAILED", level=logging.ERROR, exception=exc,
+                                     stage="run", dependency="application")
+    finally:
+        root.handlers = saved
+    out = captured.getvalue()
+    assert "PATIENT_SECRET_NAME" not in out
+    assert '"code": "JOB_FAILED"' in out
+
+
+def test_diagnostic_with_a_handler_carries_exc_info_for_the_top_level_error_fields():
+    log = logging.getLogger("probe.with_handler")
+    records = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    log.addHandler(Keep())
+    log.propagate = False
+    try:
+        try:
+            raise RuntimeError("PATIENT_SECRET_NAME")
+        except RuntimeError as exc:
+            observability.diagnostic(log, "JOB_FAILED", level=logging.ERROR, exception=exc,
+                                     stage="run", dependency="application")
+    finally:
+        log.handlers = []
+    assert records and records[0].exc_info[0] is RuntimeError
+    line = json.loads(observability.JsonLogFormatter().format(records[0]))
+    assert line["error.type"] == "RuntimeError"
+    assert "PATIENT_SECRET_NAME" not in line["error.stack"]
+    assert line["diagnostic"]["code"] == "JOB_FAILED"
+
+
+def test_a_plain_log_with_an_exception_is_promoted_to_exception_code():
+    try:
+        raise ValueError("PATIENT_SECRET_NAME")
+    except ValueError as exc:
+        detail = observability._Diagnostic("APP_LOG", exc, {})
+        unknown = observability._Diagnostic("NOT_A_REGISTERED_CODE", exc, {})
+    assert detail.fields["code"] == "EXCEPTION"
+    assert unknown.fields["code"] == "EXCEPTION"
+    assert observability._Diagnostic("APP_LOG", None, {}).fields["code"] == "APP_LOG"
+

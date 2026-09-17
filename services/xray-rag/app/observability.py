@@ -56,6 +56,17 @@ _TOKEN = re.compile(r"[A-Za-z_$][A-Za-z0-9_.$<>-]{0,199}")
 _FILE = re.compile(r"[A-Za-z0-9_.-]{1,120}\.(?:py|java|js|ts)")
 _JOB_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
+# 제공자 본문/메시지 대신 공개된 오류 타입만 보존한다. llm-gateway 의
+# app/upstream.py 가 실제로 상류에서 받는 닫힌 목록과 같다 - upstream.py 는
+# 이 집합을 그대로 참조한다(SAFE_PROVIDER_ERRORS 별칭). 임의의 error.code 도
+# 보내지 않는다.
+SAFE_PROVIDER_CODES = frozenset({
+    "AccessDeniedException", "InternalServerException", "ModelErrorException",
+    "ModelNotReadyException", "ModelTimeoutException", "ResourceNotFoundException",
+    "ServiceQuotaExceededException", "ServiceUnavailableException", "ThrottlingException",
+    "ValidationException",
+})
+
 
 def _safe_name(value: str, pattern=_TOKEN) -> str:
     return value if pattern.fullmatch(value or "") else "unknown"
@@ -86,6 +97,10 @@ class _Diagnostic:
         self.fields: Dict[str, Any] = {"code": code if code in DIAGNOSTIC_CODES else "APP_LOG"}
         if exception is not None:
             self.fields.update(safe_exception(exception))
+            # 예외를 실은 일반 로그는 EXCEPTION 이다. _record_diagnostic 의 승격 규칙과 같아야
+            # 메시지 본문의 JSON 과 레코드 속성의 code 가 어긋나지 않는다.
+            if self.fields["code"] == "APP_LOG":
+                self.fields["code"] = "EXCEPTION"
         enums = {
             "stage": {"parse", "run", "publish", "connect", "consume_result", "save", "startup", "upstream"},
             "dependency": {"mq", "rds", "redis", "storage", "llm", "arango", "application"},
@@ -93,9 +108,10 @@ class _Diagnostic:
         for key, allowed in enums.items():
             if isinstance(context.get(key), str) and context[key] in allowed:
                 self.fields[key] = context[key]
-        # 제공자 코드는 upstream.py가 닫힌 목록으로 검증한다. 임의 extra/JSON은 여기 오지 않는다.
+        # 제공자 코드는 SAFE_PROVIDER_CODES 닫힌 목록으로만 통과시킨다. 아무
+        # *Exception 이나 받는 정규식이 아니다 - 임의 extra/JSON도 여기 오지 않는다.
         provider_code = context.get("provider_code")
-        if isinstance(provider_code, str) and re.fullmatch(r"[A-Za-z]{1,64}Exception", provider_code):
+        if isinstance(provider_code, str) and provider_code in SAFE_PROVIDER_CODES:
             self.fields["provider_code"] = provider_code
         job_id = context.get("job_id")
         if isinstance(job_id, str) and _JOB_ID.fullmatch(job_id):
@@ -110,9 +126,15 @@ class _Diagnostic:
 def diagnostic(logger: logging.Logger, code: str, *, level: int = logging.INFO,
                exception: Optional[BaseException] = None, **context: Any) -> None:
     detail = _Diagnostic(code, exception, context)
+    # exception 을 exc_info 로도 넘긴다 - 안 넘기면 record.exc_info 가 비어 JsonLogFormatter 의
+    # 최상위 error.type/error.stack 이 만들어지지 않는다. 단, 핸들러가 하나도 없는 로거는
+    # logging.lastResort 가 원문 traceback(예외 메시지 포함)을 stderr 로 찍으므로 그때는 넘기지
+    # 않는다. 안전한 진단 JSON 은 메시지 본문에 이미 있다.
+    carries = exception is not None and logger.hasHandlers()
+    exc_info = (type(exception), exception, exception.__traceback__) if carries else None
     # SDK가 꺼진 평문 로그에서도 안전한 타입/단계/작업 ID를 잃지 않는다.
     logger.log(level, "EMR %s", json.dumps(detail.fields, ensure_ascii=False),
-               extra={"_emr_diagnostic": detail}, stacklevel=2)
+               extra={"_emr_diagnostic": detail}, exc_info=exc_info, stacklevel=2)
 
 
 def diagnostic_extra(code: str, *, exception: Optional[BaseException] = None, **context: Any) -> Dict[str, Any]:

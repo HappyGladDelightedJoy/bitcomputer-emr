@@ -13,19 +13,17 @@ from typing import Any, Awaitable, Callable, Dict, Tuple
 
 import httpx
 
+from app.observability import SAFE_PROVIDER_CODES
 from app.providers.base import UpstreamRequest
 
 # 재시도해서 결과가 달라질 수 있는 상태코드만 넣는다.
 # 4xx(429 제외)는 요청 자체가 잘못된 것이라 재시도해도 같다.
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 
-# 제공자 본문/메시지 대신 공개된 오류 타입만 보존한다. 임의의 error.code도 보내지 않는다.
-SAFE_PROVIDER_ERRORS = frozenset({
-    "AccessDeniedException", "InternalServerException", "ModelErrorException",
-    "ModelNotReadyException", "ModelTimeoutException", "ResourceNotFoundException",
-    "ServiceQuotaExceededException", "ServiceUnavailableException", "ThrottlingException",
-    "ValidationException",
-})
+# 제공자 본문/메시지 대신 공개된 오류 타입만 보존한다. 닫힌 목록은
+# observability.py(_Diagnostic 의 provider_code 검증과 공유)에 있다 - 여기는
+# 별칭만 유지해 기존 참조를 깨지 않는다.
+SAFE_PROVIDER_ERRORS = SAFE_PROVIDER_CODES
 
 
 def provider_error_code(response: httpx.Response) -> str | None:
