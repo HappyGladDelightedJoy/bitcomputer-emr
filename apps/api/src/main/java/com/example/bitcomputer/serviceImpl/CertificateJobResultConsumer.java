@@ -14,6 +14,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -48,6 +49,7 @@ public class CertificateJobResultConsumer {
                 .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     }
 
+    @Transactional
     @RabbitListener(queues = "${certificate.rabbitmq.result-queue:certificate.document.result}")
     public void consume(Map<String, Object> message) {
         // 부모 컨텍스트는 에이전트 spring-rabbit 계측이 메시지 헤더에서 꺼낸다.
@@ -55,7 +57,7 @@ public class CertificateJobResultConsumer {
         String jobId = Objects.toString(message.get("jobId"), "");
         BusinessSpan.operation("certificate_job.result");
         BusinessSpan.job("certificate", jobId);
-        Optional<CertificateJob> found = repository.findByJobId(jobId);
+        Optional<CertificateJob> found = repository.findByJobIdForUpdate(jobId);
         if (found.isEmpty()) {
             log.warn("모르는 진단서 job 결과 - jobId={}", jobId);
             denyJob("JOB_NOT_FOUND", "job_not_found", jobId);

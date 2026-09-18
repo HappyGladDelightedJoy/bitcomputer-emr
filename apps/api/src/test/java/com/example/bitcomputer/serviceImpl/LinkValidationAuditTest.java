@@ -160,7 +160,7 @@ class LinkValidationAuditTest {
     void validationResultForUnknownJobIsASystemEventAndIsDropped() {
         ValidationJobRepository repository = mock(ValidationJobRepository.class);
         ValidationResultRepository resultRepository = mock(ValidationResultRepository.class);
-        when(repository.findByJobId("ghost-1")).thenReturn(Optional.empty());
+        when(repository.findByJobIdForUpdate("ghost-1")).thenReturn(Optional.empty());
         ValidationJobResultConsumer consumer = new ValidationJobResultConsumer(
                 repository, resultRepository, new ObjectMapper());
         Map<String, Object> message = new HashMap<>();
@@ -180,10 +180,10 @@ class LinkValidationAuditTest {
     @Test
     void certificateResultsThatDoNotFitTheJobAreSystemEvents() {
         CertificateJobRepository repository = mock(CertificateJobRepository.class);
-        when(repository.findByJobId("nope")).thenReturn(Optional.empty());
-        when(repository.findByJobId("done-1"))
+        when(repository.findByJobIdForUpdate("nope")).thenReturn(Optional.empty());
+        when(repository.findByJobIdForUpdate("done-1"))
                 .thenReturn(Optional.of(certificateJob("done-1", "doctor1", CertificateJobStatus.DONE)));
-        when(repository.findByJobId("pending-1"))
+        when(repository.findByJobIdForUpdate("pending-1"))
                 .thenReturn(Optional.of(certificateJob("pending-1", "doctor1", CertificateJobStatus.PENDING)));
         CertificateJobResultConsumer consumer = new CertificateJobResultConsumer(repository, new ObjectMapper());
 

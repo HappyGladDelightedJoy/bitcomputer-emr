@@ -60,7 +60,7 @@ public class ValidationJobResultConsumer {
         String jobId = Objects.toString(message.get("jobId"), "");
         BusinessSpan.operation("validation_job.result");
         BusinessSpan.job(JOB_TYPE, jobId);
-        Optional<ValidationJob> found = validationJobRepository.findByJobId(jobId);
+        Optional<ValidationJob> found = validationJobRepository.findByJobIdForUpdate(jobId);
         if (found.isEmpty()) {
             log.warn("모르는 검증 job 결과 - jobId={}", jobId);
             ignore("JOB_NOT_FOUND", "job_not_found", jobId);

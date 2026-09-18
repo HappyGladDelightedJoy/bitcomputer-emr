@@ -9,6 +9,7 @@ import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
@@ -42,7 +43,7 @@ class CertificateJobResultConsumerTest {
         job.setStatus(CertificateJobStatus.PENDING);
         job.setRequestPayloadJson("{\"history_id\":42,\"diagnosis_kind\":\"최종 진단\",\"symptom_detail\":\"기침\","
                 + "\"diagnoses\":[{\"code\":\"P1\",\"name\":\"타이레놀\",\"dose\":1,\"time\":1,\"days\":1}]}");
-        when(repository.findByJobId("j-1")).thenReturn(Optional.of(job));
+        when(repository.findByJobIdForUpdate("j-1")).thenReturn(Optional.of(job));
         when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
     }
 
@@ -51,6 +52,12 @@ class CertificateJobResultConsumerTest {
         m.put("jobId", "j-1");
         m.put("status", status);
         return m;
+    }
+
+    @Test
+    void consumeIsTransactional() throws NoSuchMethodException {
+        assertThat(CertificateJobResultConsumer.class.getMethod("consume", Map.class)
+                .isAnnotationPresent(Transactional.class)).isTrue();
     }
 
     @Test
@@ -145,7 +152,7 @@ class CertificateJobResultConsumerTest {
 
     @Test
     void unknownJobIsIgnored() {
-        when(repository.findByJobId("nope")).thenReturn(Optional.empty());
+        when(repository.findByJobIdForUpdate("nope")).thenReturn(Optional.empty());
         Map<String, Object> m = msg("DONE");
         m.put("jobId", "nope");
         consumer.consume(m);
@@ -154,7 +161,7 @@ class CertificateJobResultConsumerTest {
 
     @Test
     void ignoredResultsAreCountedByReason() {
-        when(repository.findByJobId("j-404")).thenReturn(Optional.empty());
+        when(repository.findByJobIdForUpdate("j-404")).thenReturn(Optional.empty());
         Map<String, Object> unknown = msg("DONE");
         unknown.put("jobId", "j-404");
         try (MetricCapture capture = new MetricCapture()) {

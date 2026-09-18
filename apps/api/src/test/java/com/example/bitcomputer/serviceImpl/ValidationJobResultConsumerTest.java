@@ -48,7 +48,7 @@ class ValidationJobResultConsumerTest {
         job.setHistoryId(42);
         job.setStatus(ValidationJobStatus.PENDING);
         job.setCreatedAt(LocalDateTime.of(2026, 9, 18, 10, 0, 0));
-        when(jobs.findByJobId("v-1")).thenReturn(Optional.of(job));
+        when(jobs.findByJobIdForUpdate("v-1")).thenReturn(Optional.of(job));
         when(jobs.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(results.save(any())).thenAnswer(inv -> {
             ValidationResult r = inv.getArgument(0);
@@ -99,7 +99,7 @@ class ValidationJobResultConsumerTest {
 
     @Test
     void unknownJobIsDroppedWithoutException() {
-        when(jobs.findByJobId("v-404")).thenReturn(Optional.empty());
+        when(jobs.findByJobIdForUpdate("v-404")).thenReturn(Optional.empty());
         Map<String, Object> m = msg("DONE");
         m.put("jobId", "v-404");
         try (MetricCapture capture = new MetricCapture()) {
