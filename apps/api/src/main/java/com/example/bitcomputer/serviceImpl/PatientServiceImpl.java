@@ -6,6 +6,7 @@ import com.example.bitcomputer.entity.Patient;
 import com.example.bitcomputer.entity.Role;
 import com.example.bitcomputer.model.PatientDTO;
 import com.example.bitcomputer.observability.BusinessSpan;
+import com.example.bitcomputer.observability.DomainRuleMetrics;
 import com.example.bitcomputer.service.PatientService;
 
 import org.springframework.http.HttpStatus;
@@ -103,6 +104,15 @@ public class PatientServiceImpl implements PatientService {
     }
 
     private void validateRequest(PatientDTO request) {
+        try {
+            requireFields(request);
+        } catch (ResponseStatusException e) {
+            DomainRuleMetrics.rejected("patient", "required_field_missing");
+            throw e;
+        }
+    }
+
+    private void requireFields(PatientDTO request) {
         if (request == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "요청 본문이 필요합니다.");
         }

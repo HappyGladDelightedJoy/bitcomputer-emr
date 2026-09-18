@@ -39,6 +39,7 @@ DEALLOCATE PREPARE stmt;
 -- 상태와 시각만 내보낸다. job_id·patient_id·history_id·requested_by·
 -- request_payload_json·medical_certificate·verification_json·last_error 등은
 -- 뷰에 없다 - 수집 계정이 읽을 수 있는 것은 여기 적힌 네 컬럼뿐이다.
+-- 예외는 integrity_checks 로, 검사 이름과 건수만 준다.
 CREATE DATABASE IF NOT EXISTS emr_observability CHARACTER SET utf8mb4;
 
 CREATE OR REPLACE ALGORITHM = MERGE SQL SECURITY DEFINER
@@ -58,6 +59,46 @@ SELECT
   started_at   - INTERVAL 9 HOUR AS started_at_utc,
   completed_at - INTERVAL 9 HOUR AS completed_at_utc
 FROM bitcomputer.certificate_job;
+
+-- 정합성 대조. 위반 건수만 내보낸다 - 어떤 행이 위반인지(식별자)는 뷰 밖으로 나가지 않는다.
+-- 7행 고정. FK 로 이미 막힌 관계(history->patient, history_diagnose->history,
+-- waiting->patient)는 검사하지 않는다. 집계가 있어 MERGE 가 아니라 TEMPTABLE 이다.
+-- 시각 비교는 벽시계(Asia/Seoul) 컬럼과 UTC_TIMESTAMP() + 9시간으로 한다.
+CREATE OR REPLACE ALGORITHM = TEMPTABLE SQL SECURITY DEFINER
+VIEW emr_observability.integrity_checks AS
+SELECT 'validation_done_without_result' AS check_name, COUNT(*) AS violation_count
+FROM bitcomputer.validation_job j
+LEFT JOIN bitcomputer.validation_result r ON r.id = j.result_id
+WHERE j.status = 'DONE' AND r.id IS NULL
+UNION ALL
+SELECT 'validation_result_orphan', COUNT(*)
+FROM bitcomputer.validation_result r
+WHERE r.event_id = 0
+  AND NOT EXISTS (SELECT 1 FROM bitcomputer.validation_job j WHERE j.result_id = r.id)
+UNION ALL
+SELECT 'job_history_missing',
+       (SELECT COUNT(*) FROM bitcomputer.validation_job j
+        WHERE NOT EXISTS (SELECT 1 FROM bitcomputer.history h WHERE h.id = j.history_id))
+     + (SELECT COUNT(*) FROM bitcomputer.certificate_job c
+        WHERE c.history_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM bitcomputer.history h WHERE h.id = c.history_id))
+UNION ALL
+SELECT 'prescription_duplicate_code', COUNT(*)
+FROM (SELECT history_id, code FROM bitcomputer.history_diagnose
+      GROUP BY history_id, code HAVING COUNT(*) > 1) d
+UNION ALL
+SELECT 'disease_duplicate_code', COUNT(*)
+FROM (SELECT history_id, code FROM bitcomputer.history_disease
+      GROUP BY history_id, code HAVING COUNT(*) > 1) d
+UNION ALL
+SELECT 'validation_stuck', COUNT(*)
+FROM bitcomputer.validation_job
+WHERE status IN ('PENDING', 'RUNNING')
+  AND COALESCE(started_at, created_at) < UTC_TIMESTAMP() + INTERVAL 9 HOUR - INTERVAL 30 MINUTE
+UNION ALL
+SELECT 'certificate_done_without_text', COUNT(*)
+FROM bitcomputer.certificate_job
+WHERE status = 'DONE' AND (medical_certificate IS NULL OR TRIM(medical_certificate) = '');
 
 -- ---------- 2. 계정 ----------
 -- 호스트는 % 다. 네트워크 경계는 RDS 보안 그룹(앱 서브넷 CIDR)이 맡는다.
@@ -85,6 +126,7 @@ SET @reader_password = NULL, @reader_password_guard = NULL, @stmt = NULL;
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'otel_job_reader'@'%';
 GRANT SELECT ON emr_observability.validation_job_state  TO 'otel_job_reader'@'%';
 GRANT SELECT ON emr_observability.certificate_job_state TO 'otel_job_reader'@'%';
+GRANT SELECT ON emr_observability.integrity_checks      TO 'otel_job_reader'@'%';
 
--- USAGE 한 줄과 SELECT 두 줄이어야 한다.
+-- USAGE 한 줄과 SELECT 세 줄이어야 한다.
 SHOW GRANTS FOR 'otel_job_reader'@'%';

@@ -6,6 +6,7 @@ import com.example.bitcomputer.entity.CertificateJobStatus;
 import com.example.bitcomputer.model.CertificateAgentRequest;
 import com.example.bitcomputer.observability.AuditEvents;
 import com.example.bitcomputer.observability.BusinessSpan;
+import com.example.bitcomputer.observability.JobMetrics;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -13,6 +14,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -36,6 +38,7 @@ import com.example.bitcomputer.observability.SafeDiagnostic;
 @Service
 public class CertificateJobResultConsumer {
     private static final ZoneId SEOUL_ZONE = ZoneId.of("Asia/Seoul");
+    private static final String JOB_TYPE = "certificate";
 
     private final CertificateJobRepository repository;
     private final ObjectMapper objectMapper;
@@ -46,6 +49,7 @@ public class CertificateJobResultConsumer {
                 .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     }
 
+    @Transactional
     @RabbitListener(queues = "${certificate.rabbitmq.result-queue:certificate.document.result}")
     public void consume(Map<String, Object> message) {
         // 부모 컨텍스트는 에이전트 spring-rabbit 계측이 메시지 헤더에서 꺼낸다.
@@ -53,26 +57,33 @@ public class CertificateJobResultConsumer {
         String jobId = Objects.toString(message.get("jobId"), "");
         BusinessSpan.operation("certificate_job.result");
         BusinessSpan.job("certificate", jobId);
-        Optional<CertificateJob> found = repository.findByJobId(jobId);
+        Optional<CertificateJob> found = repository.findByJobIdForUpdate(jobId);
         if (found.isEmpty()) {
             log.warn("모르는 진단서 job 결과 - jobId={}", jobId);
-            denyJob("JOB_NOT_FOUND", jobId);
+            denyJob("JOB_NOT_FOUND", "job_not_found", jobId);
             return;
         }
         CertificateJob job = found.get();
         String status = String.valueOf(message.getOrDefault("status", ""));
+        // 종료 가드보다 먼저 센다 - job 이 이미 끝난 뒤에 온 재전달 RUNNING 도 재전달로 잡는다.
+        if ("RUNNING".equals(status) && Boolean.TRUE.equals(message.get("redelivered"))) {
+            JobMetrics.redelivered(JOB_TYPE);
+        }
         boolean terminal = job.getStatus() == CertificateJobStatus.DONE
                 || job.getStatus() == CertificateJobStatus.FAILED;
 
         if (terminal) {
             log.info("이미 끝난 진단서 job 결과 무시 - jobId={} status={}", jobId, status);
-            denyJob("JOB_ALREADY_TERMINAL", jobId);
+            denyJob("JOB_ALREADY_TERMINAL", "already_terminal", jobId);
             return;
         }
 
         if ("RUNNING".equals(status)) {
             job.setStatus(CertificateJobStatus.RUNNING);
-            job.setStartedAt(LocalDateTime.now(SEOUL_ZONE));
+            if (job.getStartedAt() == null) {
+                // 재전달이면 첫 시작 시각을 유지한다 - queue_wait 는 첫 시도까지의 대기다.
+                job.setStartedAt(LocalDateTime.now(SEOUL_ZONE));
+            }
             repository.save(job);
             BusinessSpan.jobStatus("RUNNING");
             return;
@@ -82,12 +93,13 @@ public class CertificateJobResultConsumer {
             job.setLastError(String.valueOf(message.getOrDefault("error", "certificate worker failed")));
             job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
             repository.save(job);
+            JobMetrics.completed(JOB_TYPE, "failed", job.getCreatedAt(), job.getStartedAt(), job.getCompletedAt());
             BusinessSpan.jobStatus("FAILED");
             return;
         }
         if (!"DONE".equals(status)) {
             log.warn("계약 밖 status - jobId={} status={}", jobId, status);
-            denyJob("STATUS_OUT_OF_CONTRACT", jobId);
+            denyJob("STATUS_OUT_OF_CONTRACT", "out_of_contract", jobId);
             return;
         }
 
@@ -98,6 +110,7 @@ public class CertificateJobResultConsumer {
             job.setLastError("certificate result payload is empty");
             job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
             repository.save(job);
+            JobMetrics.completed(JOB_TYPE, "failed", job.getCreatedAt(), job.getStartedAt(), job.getCompletedAt());
             BusinessSpan.jobStatus("FAILED");
             BusinessSpan.failure("RESULT_PAYLOAD_EMPTY");
             return;
@@ -122,6 +135,7 @@ public class CertificateJobResultConsumer {
         job.setLastError(null);
         job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
         repository.save(job);
+        JobMetrics.completed(JOB_TYPE, "done", job.getCreatedAt(), job.getStartedAt(), job.getCompletedAt());
         BusinessSpan.jobStatus("DONE");
         BusinessSpan.success();
         log.info("진단서 job 완료 - {}", SafeDiagnostic.event(SafeDiagnostic.Code.JOB_COMPLETED)
@@ -129,9 +143,10 @@ public class CertificateJobResultConsumer {
     }
 
     /** 사람이 아닌 결과 메시지가 job 과 맞지 않는 경우. 메시지는 기존대로 버린다. */
-    private static void denyJob(String reasonCode, String jobId) {
+    private static void denyJob(String reasonCode, String metricReason, String jobId) {
         AuditEvents.linkDeniedForJob("CERTIFICATE_JOB_RESULT", reasonCode, jobId);
         BusinessSpan.failure(reasonCode);
+        JobMetrics.resultIgnored(JOB_TYPE, metricReason);
     }
 
     private CertificateAgentRequest parseRequest(String json) {

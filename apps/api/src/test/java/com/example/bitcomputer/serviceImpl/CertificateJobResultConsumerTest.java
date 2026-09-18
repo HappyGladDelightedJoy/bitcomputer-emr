@@ -3,9 +3,13 @@ package com.example.bitcomputer.serviceImpl;
 import com.example.bitcomputer.Repository.CertificateJobRepository;
 import com.example.bitcomputer.entity.CertificateJob;
 import com.example.bitcomputer.entity.CertificateJobStatus;
+import com.example.bitcomputer.observability.MetricCapture;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
@@ -20,6 +24,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class CertificateJobResultConsumerTest {
+    private static final AttributeKey<String> JOB_TYPE = AttributeKey.stringKey("job_type");
+    private static final AttributeKey<String> REASON = AttributeKey.stringKey("reason");
+    private static final AttributeKey<String> OUTCOME = AttributeKey.stringKey("outcome");
+    private static final AttributeKey<String> PHASE = AttributeKey.stringKey("phase");
 
     private CertificateJobRepository repository;
     private CertificateJobResultConsumer consumer;
@@ -35,7 +43,7 @@ class CertificateJobResultConsumerTest {
         job.setStatus(CertificateJobStatus.PENDING);
         job.setRequestPayloadJson("{\"history_id\":42,\"diagnosis_kind\":\"최종 진단\",\"symptom_detail\":\"기침\","
                 + "\"diagnoses\":[{\"code\":\"P1\",\"name\":\"타이레놀\",\"dose\":1,\"time\":1,\"days\":1}]}");
-        when(repository.findByJobId("j-1")).thenReturn(Optional.of(job));
+        when(repository.findByJobIdForUpdate("j-1")).thenReturn(Optional.of(job));
         when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
     }
 
@@ -44,6 +52,12 @@ class CertificateJobResultConsumerTest {
         m.put("jobId", "j-1");
         m.put("status", status);
         return m;
+    }
+
+    @Test
+    void consumeIsTransactional() throws NoSuchMethodException {
+        assertThat(CertificateJobResultConsumer.class.getMethod("consume", Map.class)
+                .isAnnotationPresent(Transactional.class)).isTrue();
     }
 
     @Test
@@ -138,10 +152,74 @@ class CertificateJobResultConsumerTest {
 
     @Test
     void unknownJobIsIgnored() {
-        when(repository.findByJobId("nope")).thenReturn(Optional.empty());
+        when(repository.findByJobIdForUpdate("nope")).thenReturn(Optional.empty());
         Map<String, Object> m = msg("DONE");
         m.put("jobId", "nope");
         consumer.consume(m);
         verify(repository, never()).save(any());
+    }
+
+    @Test
+    void ignoredResultsAreCountedByReason() {
+        when(repository.findByJobIdForUpdate("j-404")).thenReturn(Optional.empty());
+        Map<String, Object> unknown = msg("DONE");
+        unknown.put("jobId", "j-404");
+        try (MetricCapture capture = new MetricCapture()) {
+            consumer.consume(unknown);
+            consumer.consume(msg("PAUSED"));
+            job.setStatus(CertificateJobStatus.DONE);
+            consumer.consume(msg("DONE"));
+
+            assertThat(capture.sum("emr.async_job.result_ignored",
+                    Attributes.of(JOB_TYPE, "certificate", REASON, "job_not_found"))).isEqualTo(1);
+            assertThat(capture.sum("emr.async_job.result_ignored",
+                    Attributes.of(JOB_TYPE, "certificate", REASON, "out_of_contract"))).isEqualTo(1);
+            assertThat(capture.sum("emr.async_job.result_ignored",
+                    Attributes.of(JOB_TYPE, "certificate", REASON, "already_terminal"))).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void redeliveredRunningAndDoneDurationAreRecorded() {
+        job.setCreatedAt(LocalDateTime.of(2026, 9, 18, 10, 0, 0));
+        Map<String, Object> running = msg("RUNNING");
+        running.put("redelivered", true);
+        Map<String, Object> done = msg("DONE");
+        done.put("result", Map.of("medicalCertificate", "소견", "llmStatus", "real"));
+        try (MetricCapture capture = new MetricCapture()) {
+            consumer.consume(running);
+            consumer.consume(done);
+
+            assertThat(capture.sum("emr.async_job.redelivered", Attributes.of(JOB_TYPE, "certificate"))).isEqualTo(1);
+            assertThat(capture.recorded("emr.async_job.duration",
+                    Attributes.of(JOB_TYPE, "certificate", OUTCOME, "done", PHASE, "run"))).isNotEmpty();
+        }
+    }
+
+    @Test
+    void redeliveredRunningAfterDoneCountsBothRedeliveredAndIgnored() {
+        Map<String, Object> done = msg("DONE");
+        done.put("result", Map.of("medicalCertificate", "소견", "llmStatus", "real"));
+        try (MetricCapture capture = new MetricCapture()) {
+            consumer.consume(done);
+            Map<String, Object> running = msg("RUNNING");
+            running.put("redelivered", true);
+            consumer.consume(running);
+
+            assertThat(capture.sum("emr.async_job.redelivered", Attributes.of(JOB_TYPE, "certificate"))).isEqualTo(1);
+            assertThat(capture.sum("emr.async_job.result_ignored",
+                    Attributes.of(JOB_TYPE, "certificate", REASON, "already_terminal"))).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void secondRunningDoesNotChangeStartedAt() {
+        consumer.consume(msg("RUNNING"));
+        LocalDateTime first = job.getStartedAt();
+        assertThat(first).isNotNull();
+
+        consumer.consume(msg("RUNNING"));
+
+        assertThat(job.getStartedAt()).isEqualTo(first);
     }
 }

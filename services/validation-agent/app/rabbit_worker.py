@@ -147,7 +147,12 @@ def handle_delivery(
         if job_id:
             span.set_attribute("emr.job.id", job_id)
         span.set_attribute("emr.job.stage", "run")
-        _publish(channel, result_queue, {"jobId": job_id, "status": "RUNNING"})
+        _publish(channel, result_queue, {
+            "jobId": job_id,
+            "status": "RUNNING",
+            # 브로커가 다시 보낸 요청이면 True. Spring 이 emr.async_job.redelivered 로 센다.
+            "redelivered": bool(getattr(method, "redelivered", False)),
+        })
 
         outcome: Dict[str, Any] = {}
         # 컨텍스트는 스레드마다 따로라 워커 스레드에 소비 스팬을 직접 붙인다. 안 붙이면

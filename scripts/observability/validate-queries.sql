@@ -6,7 +6,7 @@
 --
 -- 수집 계정으로 돌려 권한과 TLS 까지 함께 확인한다(README 참고).
 --
--- **세 쿼리 모두 행 수가 고정이다(8, 4, 4).** 해당 상태의 job 이 없어도 0 을 담은
+-- **쿼리마다 행 수가 고정이다(8, 4, 4, 정합성 7).** 해당 상태의 job 이 없어도 0 을 담은
 -- 행이 나온다. 행이 빠지면 Datadog 에서 시계열이 끊겨 "0" 과 "수집 실패" 가
 -- 구별되지 않는다. 어느 컬럼에도 NULL 이 없다 - 수신기는 NULL 을 만나면 경고를
 -- 남기고 값 컬럼이면 그 데이터 포인트를 버린다.
@@ -93,3 +93,9 @@ SELECT 'certificate', 'failed', COUNT(*)
 FROM emr_observability.certificate_job_state
 WHERE status = 'FAILED' AND completed_at_utc >= UTC_TIMESTAMP() - INTERVAL 5 MINUTE
 ORDER BY job_type, job_status;
+
+-- ---------- 4. emr.integrity.violations ----------
+-- 5분마다(수신기 sql_query/integrity). 검사 이름별 위반 건수 7행.
+SELECT check_name, violation_count
+FROM emr_observability.integrity_checks
+ORDER BY check_name;

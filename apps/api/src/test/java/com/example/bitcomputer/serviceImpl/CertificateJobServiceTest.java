@@ -6,11 +6,15 @@ import com.example.bitcomputer.entity.CertificateJobStatus;
 import com.example.bitcomputer.model.CertificateAgentRequest;
 import com.example.bitcomputer.model.CertificateJobDTO;
 import com.example.bitcomputer.model.CertificateJobStartResponseDTO;
+import com.example.bitcomputer.observability.MetricCapture;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
 import jakarta.persistence.EntityNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.amqp.AmqpException;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 
 import java.util.List;
@@ -20,7 +24,9 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -157,5 +163,19 @@ class CertificateJobServiceTest {
         assertThat(service.findLlmStatus("x", "doctor1")).isEmpty();
         assertThat(service.findLlmStatus(null, "doctor1")).isEmpty();
         assertThat(service.findLlmStatus("d", "nurse2")).isEmpty();
+    }
+
+    @Test
+    void publishOutcomeIsCounted() {
+        try (MetricCapture capture = new MetricCapture()) {
+            service.start(request(42), "doctor1");
+            doThrow(new AmqpException("down")).when(rabbitTemplate).convertAndSend(anyString(), any(Object.class));
+            assertThatThrownBy(() -> service.start(request(42), "doctor1")).isInstanceOf(AmqpException.class);
+
+            AttributeKey<String> type = AttributeKey.stringKey("job_type");
+            AttributeKey<String> outcome = AttributeKey.stringKey("outcome");
+            assertThat(capture.sum("emr.async_job.publish", Attributes.of(type, "certificate", outcome, "ok"))).isEqualTo(1);
+            assertThat(capture.sum("emr.async_job.publish", Attributes.of(type, "certificate", outcome, "failed"))).isEqualTo(1);
+        }
     }
 }
