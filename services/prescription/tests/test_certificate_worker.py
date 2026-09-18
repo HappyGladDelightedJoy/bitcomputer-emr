@@ -125,6 +125,14 @@ def test_malformed_body_is_reported_not_crashed():
     assert ch.acked == [7]
 
 
+def test_running_message_carries_redelivered_flag():
+    conn, ch = _FakeConnection(), _FakeChannel()
+    method = _Method()
+    method.redelivered = True
+    cw.handle_delivery(conn, ch, method, _body("j-5"), "result.q", runner=_ok)
+    assert ch.published[0] == {"jobId": "j-5", "status": "RUNNING", "redelivered": True}
+
+
 def test_default_runner_uses_budget_and_request_payload(monkeypatch):
     seen = {}
 

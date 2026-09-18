@@ -392,6 +392,28 @@ def test_failed_job_records_type_not_message(memory_tracing, caplog):
     assert channel.published[-1]["status"] == "FAILED"
 
 
+def test_running_message_carries_redelivered_flag():
+    connection, channel = _FakeConnection(), _FakeChannel()
+    method = _Method()
+    method.redelivered = True
+
+    rabbit_worker.handle_delivery(
+        connection, channel, method, _body("job-3"), "result.q", runner=lambda _r: _Result()
+    )
+
+    assert channel.published[0] == {"jobId": "job-3", "status": "RUNNING", "redelivered": True}
+
+
+def test_first_delivery_is_not_redelivered():
+    connection, channel = _FakeConnection(), _FakeChannel()
+
+    rabbit_worker.handle_delivery(
+        connection, channel, _Method(), _body("job-4"), "result.q", runner=lambda _r: _Result()
+    )
+
+    assert channel.published[0]["redelivered"] is False
+
+
 def test_parse_failure_marks_stage_parse(memory_tracing):
     connection, channel = _FakeConnection(), _FakeChannel()
 
