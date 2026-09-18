@@ -16,7 +16,7 @@ job(`validation_job`)과 진단서 job(`certificate_job`)의 상태를 메트릭
 | 항목 | 값 | 맞춰야 하는 곳 |
 |---|---|---|
 | 스키마 | `emr_observability` (뷰 둘만 있다) | gitops `envs/prod/observability/cluster-values.yaml` 의 `database` |
-| 뷰 | `validation_job_state`, `certificate_job_state` — 컬럼 `status` `created_at_utc` `started_at_utc` `completed_at_utc` | 같은 파일의 `queries[].sql` |
+| 뷰 | `validation_job_state`, `certificate_job_state` — 컬럼 `status` `created_at_utc` `started_at_utc` `completed_at_utc`, integrity_checks — 컬럼 check_name violation_count | 같은 파일의 `queries[].sql` |
 | 계정 | `otel_job_reader`@`%`, `REQUIRE SSL`, 동시 접속 5 | 같은 파일의 `additional_params.tls: "true"` |
 | 시크릿 | `emr-platform/prod/observability-db` = `{"username":"otel_job_reader","password":"<64자 16진수>"}` | infra `modules/60-observability/40-secrets.tf`(빈 컨테이너), gitops ExternalSecret `otel-db-reader` |
 | 앱 시간대 | 엔티티가 `LocalDateTime.now(Asia/Seoul)`, 파드 `TZ=UTC`, JDBC `serverTimezone=UTC` | 뷰가 9시간을 뺀다. 셋 중 하나가 바뀌면 뷰도 바뀐다 |
@@ -29,6 +29,7 @@ job(`validation_job`)과 진단서 job(`certificate_job`)의 상태를 메트릭
 | `emr.async_job.count` | `job_count` | `{job}` | pending · running · done · failed | 8 |
 | `emr.async_job.oldest_age` | `oldest_age_seconds` | `s` | pending · running | 4 |
 | `emr.async_job.finished_5m` | `finished_count` | `{job}` | done · failed | 4 |
+| `emr.integrity.violations` | `violation_count` | `{row}` | 속성 `check`(7개) | 7 |
 
 ## 2. prod 에 적용
 
@@ -79,7 +80,7 @@ secret() {
     --ssl-mode=VERIFY_CA --ssl-ca=global-bundle.pem --default-character-set=utf8mb4 bitcomputer
 ```
 
-마지막에 `GRANT USAGE` 한 줄과 `GRANT SELECT` 두 줄이 찍혀야 한다.
+마지막에 `GRANT USAGE` 한 줄과 `GRANT SELECT` 세 줄이 찍혀야 한다.
 
 `VERIFY_IDENTITY` 가 아니라 `VERIFY_CA` 인 이유: 터널이라 접속 호스트가
 127.0.0.1 이어서 인증서 이름과 맞지 않는다. 수집기는 RDS 주소로 바로 붙으므로
@@ -94,7 +95,7 @@ MYSQL_PWD="$(secret emr-platform/prod/observability-db password)" \
   < scripts/observability/validate-queries.sql
 ```
 
-- 16행이어야 한다(8 + 4 + 4).
+- 첫 세 쿼리 16행(8 + 4 + 4), 정합성 쿼리 7행. 정합성 값이 0 이 아니면 곧바로 고치지 말고 건수를 기록해 기준선으로 삼는다.
 - `oldest_age_seconds` 가 -32400 부근이면 시간대 전제가 깨졌다. 뷰를 먼저 고친다.
 - 검증 job 을 하나 만든 직후 아래 값이 0 이상 수십 초여야 한다.
 
