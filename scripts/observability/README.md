@@ -16,7 +16,7 @@ job(`validation_job`)과 진단서 job(`certificate_job`)의 상태를 메트릭
 | 항목 | 값 | 맞춰야 하는 곳 |
 |---|---|---|
 | 스키마 | `emr_observability` (뷰 셋만 있다) | gitops `envs/prod/observability/cluster-values.yaml` 의 `database` |
-| 뷰 | `validation_job_state`, `certificate_job_state` — 컬럼 `status` `created_at_utc` `started_at_utc` `completed_at_utc`, integrity_checks — 컬럼 check_name violation_count | 같은 파일의 `queries[].sql` |
+| 뷰 | `validation_job_state`, `certificate_job_state` — 컬럼 `status` `created_at_utc` `started_at_utc` `completed_at_utc`, `integrity_checks` — 컬럼 `check_name` `violation_count` | 같은 파일의 `queries[].sql` |
 | 계정 | `otel_job_reader`@`%`, `REQUIRE SSL`, 동시 접속 5 | 같은 파일의 `additional_params.tls: "true"` |
 | 시크릿 | `emr-platform/prod/observability-db` = `{"username":"otel_job_reader","password":"<64자 16진수>"}` | infra `modules/60-observability/40-secrets.tf`(빈 컨테이너), gitops ExternalSecret `otel-db-reader` |
 | 앱 시간대 | 엔티티가 `LocalDateTime.now(Asia/Seoul)`, 파드 `TZ=UTC`, JDBC `serverTimezone=UTC` | 뷰가 9시간을 뺀다. 셋 중 하나가 바뀌면 뷰도 바뀐다 |
@@ -155,7 +155,7 @@ SQL
     --ssl-mode=VERIFY_CA --ssl-ca=global-bundle.pem bitcomputer
 ```
 
-2.4 를 돌려 새 비밀번호로 16행이 나오는지 본다.
+2.4 를 돌려 새 비밀번호로 16행(정합성 쿼리까지 23행)이 나오는지 본다.
 
 ### 3.2 ExternalSecret 을 강제로 동기화한다
 
