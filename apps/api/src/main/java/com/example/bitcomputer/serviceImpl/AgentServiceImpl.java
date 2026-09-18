@@ -20,6 +20,7 @@ import com.example.bitcomputer.model.SavePrescriptionFeedbackRequestDTO;
 import com.example.bitcomputer.model.ValidationJobStartResponseDTO;
 import com.example.bitcomputer.observability.AuditEvents;
 import com.example.bitcomputer.observability.BusinessSpan;
+import com.example.bitcomputer.observability.JobMetrics;
 import com.example.bitcomputer.observability.SafeDiagnostic;
 import com.example.bitcomputer.service.AgentService;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -113,7 +114,13 @@ public class AgentServiceImpl implements AgentService {
         validationJobRepository.save(job);
 
         // 발행 스팬과 traceparent 헤더는 에이전트(rabbitmq-2.7 ChannelPublishAdvice)가 만든다.
-        rabbitTemplate.convertAndSend(validationRequestQueue, payload);
+        try {
+            rabbitTemplate.convertAndSend(validationRequestQueue, payload);
+        } catch (RuntimeException e) {
+            JobMetrics.publish("validation", "failed");
+            throw e;
+        }
+        JobMetrics.publish("validation", "ok");
         BusinessSpan.jobStatus("PENDING");
         BusinessSpan.success();
         log.info("AI 처방 추천/검증 job 발행 - jobId={}", jobId);

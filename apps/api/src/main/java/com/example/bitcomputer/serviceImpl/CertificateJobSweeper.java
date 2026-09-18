@@ -6,6 +6,7 @@ import com.example.bitcomputer.Repository.CertificateJobRepository;
 import com.example.bitcomputer.entity.CertificateJob;
 import com.example.bitcomputer.entity.CertificateJobStatus;
 import com.example.bitcomputer.observability.BusinessSpan;
+import com.example.bitcomputer.observability.JobMetrics;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -49,6 +50,7 @@ public class CertificateJobSweeper {
             job.setLastError("timeout");
             job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
             repository.save(job);
+            JobMetrics.completed("certificate", "timeout", job.getCreatedAt(), job.getStartedAt(), job.getCompletedAt());
             log.warn("진단서 job 타임아웃 처리 - {}", SafeDiagnostic.event(SafeDiagnostic.Code.JOB_TIMEOUT)
                     .job(job.getJobId()).stage(SafeDiagnostic.Stage.RUN));
         }

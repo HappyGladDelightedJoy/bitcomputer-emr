@@ -6,6 +6,7 @@ import com.example.bitcomputer.entity.CertificateJobStatus;
 import com.example.bitcomputer.model.CertificateAgentRequest;
 import com.example.bitcomputer.observability.AuditEvents;
 import com.example.bitcomputer.observability.BusinessSpan;
+import com.example.bitcomputer.observability.JobMetrics;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -36,6 +37,7 @@ import com.example.bitcomputer.observability.SafeDiagnostic;
 @Service
 public class CertificateJobResultConsumer {
     private static final ZoneId SEOUL_ZONE = ZoneId.of("Asia/Seoul");
+    private static final String JOB_TYPE = "certificate";
 
     private final CertificateJobRepository repository;
     private final ObjectMapper objectMapper;
@@ -56,7 +58,7 @@ public class CertificateJobResultConsumer {
         Optional<CertificateJob> found = repository.findByJobId(jobId);
         if (found.isEmpty()) {
             log.warn("모르는 진단서 job 결과 - jobId={}", jobId);
-            denyJob("JOB_NOT_FOUND", jobId);
+            denyJob("JOB_NOT_FOUND", "job_not_found", jobId);
             return;
         }
         CertificateJob job = found.get();
@@ -66,11 +68,14 @@ public class CertificateJobResultConsumer {
 
         if (terminal) {
             log.info("이미 끝난 진단서 job 결과 무시 - jobId={} status={}", jobId, status);
-            denyJob("JOB_ALREADY_TERMINAL", jobId);
+            denyJob("JOB_ALREADY_TERMINAL", "already_terminal", jobId);
             return;
         }
 
         if ("RUNNING".equals(status)) {
+            if (Boolean.TRUE.equals(message.get("redelivered"))) {
+                JobMetrics.redelivered(JOB_TYPE);
+            }
             job.setStatus(CertificateJobStatus.RUNNING);
             job.setStartedAt(LocalDateTime.now(SEOUL_ZONE));
             repository.save(job);
@@ -82,12 +87,13 @@ public class CertificateJobResultConsumer {
             job.setLastError(String.valueOf(message.getOrDefault("error", "certificate worker failed")));
             job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
             repository.save(job);
+            JobMetrics.completed(JOB_TYPE, "failed", job.getCreatedAt(), job.getStartedAt(), job.getCompletedAt());
             BusinessSpan.jobStatus("FAILED");
             return;
         }
         if (!"DONE".equals(status)) {
             log.warn("계약 밖 status - jobId={} status={}", jobId, status);
-            denyJob("STATUS_OUT_OF_CONTRACT", jobId);
+            denyJob("STATUS_OUT_OF_CONTRACT", "out_of_contract", jobId);
             return;
         }
 
@@ -98,6 +104,7 @@ public class CertificateJobResultConsumer {
             job.setLastError("certificate result payload is empty");
             job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
             repository.save(job);
+            JobMetrics.completed(JOB_TYPE, "failed", job.getCreatedAt(), job.getStartedAt(), job.getCompletedAt());
             BusinessSpan.jobStatus("FAILED");
             BusinessSpan.failure("RESULT_PAYLOAD_EMPTY");
             return;
@@ -122,6 +129,7 @@ public class CertificateJobResultConsumer {
         job.setLastError(null);
         job.setCompletedAt(LocalDateTime.now(SEOUL_ZONE));
         repository.save(job);
+        JobMetrics.completed(JOB_TYPE, "done", job.getCreatedAt(), job.getStartedAt(), job.getCompletedAt());
         BusinessSpan.jobStatus("DONE");
         BusinessSpan.success();
         log.info("진단서 job 완료 - {}", SafeDiagnostic.event(SafeDiagnostic.Code.JOB_COMPLETED)
@@ -129,9 +137,10 @@ public class CertificateJobResultConsumer {
     }
 
     /** 사람이 아닌 결과 메시지가 job 과 맞지 않는 경우. 메시지는 기존대로 버린다. */
-    private static void denyJob(String reasonCode, String jobId) {
+    private static void denyJob(String reasonCode, String metricReason, String jobId) {
         AuditEvents.linkDeniedForJob("CERTIFICATE_JOB_RESULT", reasonCode, jobId);
         BusinessSpan.failure(reasonCode);
+        JobMetrics.resultIgnored(JOB_TYPE, metricReason);
     }
 
     private CertificateAgentRequest parseRequest(String json) {

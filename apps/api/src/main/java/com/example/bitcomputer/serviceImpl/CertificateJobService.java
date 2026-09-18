@@ -10,6 +10,7 @@ import com.example.bitcomputer.model.CertificateJobDTO;
 import com.example.bitcomputer.model.CertificateJobStartResponseDTO;
 import com.example.bitcomputer.observability.AuditEvents;
 import com.example.bitcomputer.observability.BusinessSpan;
+import com.example.bitcomputer.observability.JobMetrics;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -76,7 +77,13 @@ public class CertificateJobService {
         payload.put("historyId", historyId);
         payload.put("request", requestMap);
         // 발행 스팬과 traceparent 헤더는 에이전트(rabbitmq-2.7 ChannelPublishAdvice)가 만든다.
-        rabbitTemplate.convertAndSend(requestQueue, payload);
+        try {
+            rabbitTemplate.convertAndSend(requestQueue, payload);
+        } catch (RuntimeException e) {
+            JobMetrics.publish("certificate", "failed");
+            throw e;
+        }
+        JobMetrics.publish("certificate", "ok");
         BusinessSpan.jobStatus("PENDING");
         BusinessSpan.success();
         log.info("진단서 job 발행 - {}", SafeDiagnostic.event(SafeDiagnostic.Code.JOB_STARTED)
