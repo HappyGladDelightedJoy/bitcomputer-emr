@@ -131,6 +131,48 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@datadog/browser-core@npm:7.13.0":
+  version: 7.13.0
+  resolution: "@datadog/browser-core@npm:7.13.0"
+  dependencies:
+    "@datadog/js-core": "npm:0.0.14"
+  checksum: 10c0/0c7f1503c212e7982c929202f3f0ab05ed0f66988f6e92ce73f69f20ee55ab0fc05743dbaf480b4c05e7c9761fc35173c79e1efc8913e85c8950778c282c773b
+  languageName: node
+  linkType: hard
+
+"@datadog/browser-rum-core@npm:7.13.0":
+  version: 7.13.0
+  resolution: "@datadog/browser-rum-core@npm:7.13.0"
+  dependencies:
+    "@datadog/browser-core": "npm:7.13.0"
+    "@datadog/js-core": "npm:0.0.14"
+  checksum: 10c0/857cdda10137643c9fbc976261ca91d16d79009c0338b0a57ad72e42e30bb63fafc285a0a2f0722d7725e70ca06d7efc5d747894fbb083ca25966f216f804dd8
+  languageName: node
+  linkType: hard
+
+"@datadog/browser-rum@npm:7.13.0":
+  version: 7.13.0
+  resolution: "@datadog/browser-rum@npm:7.13.0"
+  dependencies:
+    "@datadog/browser-core": "npm:7.13.0"
+    "@datadog/browser-rum-core": "npm:7.13.0"
+    "@datadog/js-core": "npm:0.0.14"
+  peerDependencies:
+    "@datadog/browser-logs": 7.13.0
+  peerDependenciesMeta:
+    "@datadog/browser-logs":
+      optional: true
+  checksum: 10c0/bad1b150a47ec37506ca4bb530a00ee49387b8be91b28de9815656f55a5150af25df0fe958f398d42f793e7dfa87352ec9a6a5447cc9491ac0c529da98ec23e9
+  languageName: node
+  linkType: hard
+
+"@datadog/js-core@npm:0.0.14":
+  version: 0.0.14
+  resolution: "@datadog/js-core@npm:0.0.14"
+  checksum: 10c0/58c16847a2919122e8c99dfcdb576027a9d2fe0461c50c4336d81c781759d6706f538a6e5b373d867b6dbcc8ac6d3a1405ffe92eda063215e4d7b9ba0a6a6e65
+  languageName: node
+  linkType: hard
+
 "@emnapi/core@npm:1.10.0":
   version: 1.10.0
   resolution: "@emnapi/core@npm:1.10.0"
@@ -1744,6 +1786,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "bit-ai@workspace:."
   dependencies:
+    "@datadog/browser-rum": "npm:7.13.0"
     "@eslint/eslintrc": "npm:^3"
     "@testing-library/dom": "npm:^10.4.1"
     "@testing-library/jest-dom": "npm:^7.0.1"
