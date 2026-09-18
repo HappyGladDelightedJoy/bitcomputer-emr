@@ -65,6 +65,10 @@ public class CertificateJobResultConsumer {
         }
         CertificateJob job = found.get();
         String status = String.valueOf(message.getOrDefault("status", ""));
+        // 종료 가드보다 먼저 센다 - job 이 이미 끝난 뒤에 온 재전달 RUNNING 도 재전달로 잡는다.
+        if ("RUNNING".equals(status) && Boolean.TRUE.equals(message.get("redelivered"))) {
+            JobMetrics.redelivered(JOB_TYPE);
+        }
         boolean terminal = job.getStatus() == CertificateJobStatus.DONE
                 || job.getStatus() == CertificateJobStatus.FAILED;
 
@@ -75,11 +79,11 @@ public class CertificateJobResultConsumer {
         }
 
         if ("RUNNING".equals(status)) {
-            if (Boolean.TRUE.equals(message.get("redelivered"))) {
-                JobMetrics.redelivered(JOB_TYPE);
-            }
             job.setStatus(CertificateJobStatus.RUNNING);
-            job.setStartedAt(LocalDateTime.now(SEOUL_ZONE));
+            if (job.getStartedAt() == null) {
+                // 재전달이면 첫 시작 시각을 유지한다 - queue_wait 는 첫 시도까지의 대기다.
+                job.setStartedAt(LocalDateTime.now(SEOUL_ZONE));
+            }
             repository.save(job);
             BusinessSpan.jobStatus("RUNNING");
             return;

@@ -150,4 +150,29 @@ class ValidationJobResultConsumerTest {
                     Attributes.of(JOB_TYPE, "validation", OUTCOME, "failed", PHASE, "total"))).isNotEmpty();
         }
     }
+
+    @Test
+    void redeliveredRunningAfterDoneCountsBothRedeliveredAndIgnored() {
+        try (MetricCapture capture = new MetricCapture()) {
+            consumer.consume(done());
+            Map<String, Object> m = msg("RUNNING");
+            m.put("redelivered", true);
+            consumer.consume(m);
+
+            assertThat(capture.sum("emr.async_job.redelivered", Attributes.of(JOB_TYPE, "validation"))).isEqualTo(1);
+            assertThat(capture.sum("emr.async_job.result_ignored",
+                    Attributes.of(JOB_TYPE, "validation", REASON, "already_terminal"))).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void secondRunningDoesNotChangeStartedAt() {
+        consumer.consume(msg("RUNNING"));
+        LocalDateTime first = job.getStartedAt();
+        assertThat(first).isNotNull();
+
+        consumer.consume(msg("RUNNING"));
+
+        assertThat(job.getStartedAt()).isEqualTo(first);
+    }
 }

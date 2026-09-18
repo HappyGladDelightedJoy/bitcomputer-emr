@@ -68,17 +68,21 @@ public class ValidationJobResultConsumer {
         }
         ValidationJob job = found.get();
         String status = String.valueOf(message.getOrDefault("status", ""));
+        // 종료 가드보다 먼저 센다 - job 이 이미 끝난 뒤에 온 재전달 RUNNING 도 재전달로 잡는다.
+        if ("RUNNING".equals(status) && Boolean.TRUE.equals(message.get("redelivered"))) {
+            JobMetrics.redelivered(JOB_TYPE);
+        }
         if (job.getStatus() == ValidationJobStatus.DONE || job.getStatus() == ValidationJobStatus.FAILED) {
             log.info("이미 끝난 검증 job 결과 무시 - jobId={} status={}", jobId, status);
             ignore("JOB_ALREADY_TERMINAL", "already_terminal", jobId);
             return;
         }
         if ("RUNNING".equals(status)) {
-            if (Boolean.TRUE.equals(message.get("redelivered"))) {
-                JobMetrics.redelivered(JOB_TYPE);
-            }
             job.setStatus(ValidationJobStatus.RUNNING);
-            job.setStartedAt(LocalDateTime.now(SEOUL_ZONE));
+            if (job.getStartedAt() == null) {
+                // 재전달이면 첫 시작 시각을 유지한다 - queue_wait 는 첫 시도까지의 대기다.
+                job.setStartedAt(LocalDateTime.now(SEOUL_ZONE));
+            }
             validationJobRepository.save(job);
             BusinessSpan.jobStatus("RUNNING");
             return;

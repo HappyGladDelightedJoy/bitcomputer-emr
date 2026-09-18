@@ -195,4 +195,31 @@ class CertificateJobResultConsumerTest {
                     Attributes.of(JOB_TYPE, "certificate", OUTCOME, "done", PHASE, "run"))).isNotEmpty();
         }
     }
+
+    @Test
+    void redeliveredRunningAfterDoneCountsBothRedeliveredAndIgnored() {
+        Map<String, Object> done = msg("DONE");
+        done.put("result", Map.of("medicalCertificate", "소견", "llmStatus", "real"));
+        try (MetricCapture capture = new MetricCapture()) {
+            consumer.consume(done);
+            Map<String, Object> running = msg("RUNNING");
+            running.put("redelivered", true);
+            consumer.consume(running);
+
+            assertThat(capture.sum("emr.async_job.redelivered", Attributes.of(JOB_TYPE, "certificate"))).isEqualTo(1);
+            assertThat(capture.sum("emr.async_job.result_ignored",
+                    Attributes.of(JOB_TYPE, "certificate", REASON, "already_terminal"))).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void secondRunningDoesNotChangeStartedAt() {
+        consumer.consume(msg("RUNNING"));
+        LocalDateTime first = job.getStartedAt();
+        assertThat(first).isNotNull();
+
+        consumer.consume(msg("RUNNING"));
+
+        assertThat(job.getStartedAt()).isEqualTo(first);
+    }
 }
