@@ -334,7 +334,8 @@ jobs:
           }
           out=$(reader < ../scripts/observability/validate-queries.sql)
           echo "$out"
-          test "$(printf '%s\n' "$out" | wc -l)" -eq 16
+          # job 상태 16행(8 + 4 + 4) + 정합성 대조 7행
+          test "$(printf '%s\n' "$out" | wc -l)" -eq 23
           if printf '%s\n' "$out" | grep -q NULL; then echo "NULL 이 섞였다"; exit 1; fi
           age=$(reader -e "SELECT TIMESTAMPDIFF(SECOND, MAX(created_at_utc), UTC_TIMESTAMP()) FROM validation_job_state")
           echo "가장 최근 검증 job 나이: ${age}s"
