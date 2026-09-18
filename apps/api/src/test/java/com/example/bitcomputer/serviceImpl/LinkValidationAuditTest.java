@@ -28,6 +28,7 @@ import java.util.Optional;
 
 import static com.example.bitcomputer.observability.AuditEventCapture.kv;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
@@ -156,19 +157,20 @@ class LinkValidationAuditTest {
     }
 
     @Test
-    void validationResultForUnknownJobIsASystemEventAndStillThrows() {
+    void validationResultForUnknownJobIsASystemEventAndIsDropped() {
         ValidationJobRepository repository = mock(ValidationJobRepository.class);
+        ValidationResultRepository resultRepository = mock(ValidationResultRepository.class);
         when(repository.findByJobId("ghost-1")).thenReturn(Optional.empty());
         ValidationJobResultConsumer consumer = new ValidationJobResultConsumer(
-                repository, mock(ValidationResultRepository.class), new ObjectMapper());
+                repository, resultRepository, new ObjectMapper());
         Map<String, Object> message = new HashMap<>();
         message.put("jobId", "ghost-1");
         message.put("status", "DONE");
 
-        assertThatThrownBy(() -> consumer.consume(message))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessage("ValidationJob not found: ghost-1");
+        assertThatCode(() -> consumer.consume(message)).doesNotThrowAnyException();
 
+        verify(repository, never()).save(any());
+        verify(resultRepository, never()).save(any());
         ILoggingEvent event = onlyEvent("VALIDATION_JOB_RESULT");
         assertLinkDenied(event, "JOB_NOT_FOUND");
         assertThat(kv(event, "actor_role")).isEqualTo("SYSTEM");
