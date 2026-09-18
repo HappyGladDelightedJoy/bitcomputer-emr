@@ -15,7 +15,7 @@ job(`validation_job`)과 진단서 job(`certificate_job`)의 상태를 메트릭
 
 | 항목 | 값 | 맞춰야 하는 곳 |
 |---|---|---|
-| 스키마 | `emr_observability` (뷰 둘만 있다) | gitops `envs/prod/observability/cluster-values.yaml` 의 `database` |
+| 스키마 | `emr_observability` (뷰 셋만 있다) | gitops `envs/prod/observability/cluster-values.yaml` 의 `database` |
 | 뷰 | `validation_job_state`, `certificate_job_state` — 컬럼 `status` `created_at_utc` `started_at_utc` `completed_at_utc`, integrity_checks — 컬럼 check_name violation_count | 같은 파일의 `queries[].sql` |
 | 계정 | `otel_job_reader`@`%`, `REQUIRE SSL`, 동시 접속 5 | 같은 파일의 `additional_params.tls: "true"` |
 | 시크릿 | `emr-platform/prod/observability-db` = `{"username":"otel_job_reader","password":"<64자 16진수>"}` | infra `modules/60-observability/40-secrets.tf`(빈 컨테이너), gitops ExternalSecret `otel-db-reader` |
@@ -238,4 +238,4 @@ DROP USER IF EXISTS 'otel_job_reader'@'%';
 DROP DATABASE IF EXISTS emr_observability;
 ```
 
-`emr_observability` 에는 뷰 둘뿐이다. `bitcomputer` 에는 아무것도 만들지 않았다.
+`emr_observability` 에는 뷰 셋뿐이다(job 상태 둘, 정합성 대조 하나). `bitcomputer` 에는 아무것도 만들지 않았다.
