@@ -8,6 +8,7 @@ import com.example.bitcomputer.jwt.JwtTokenProvider;
 import com.example.bitcomputer.jwt.TokenInfo;
 import com.example.bitcomputer.model.WaitingDTO;
 import com.example.bitcomputer.observability.BusinessSpan;
+import com.example.bitcomputer.observability.DomainRuleMetrics;
 import com.example.bitcomputer.service.WaitingService;
 import jakarta.transaction.Transactional;
 import org.springframework.stereotype.Service;
@@ -93,6 +94,7 @@ public class WaitingServiceImpl implements WaitingService {
         // 이미 완료된 경우는 변경하지 않음
         if ("completed".equals(waiting.getState())) {
             BusinessSpan.failure("WAITING_ALREADY_COMPLETED");
+            DomainRuleMetrics.rejected("waiting", "already_completed");
             throw new IllegalArgumentException("이미 완료된 진료입니다.");
         }
 
@@ -127,6 +129,7 @@ public class WaitingServiceImpl implements WaitingService {
         // 이미 완료된 경우는 변경하지 않음
         if ("completed".equals(waiting.getState())) {
             BusinessSpan.failure("WAITING_ALREADY_COMPLETED");
+            DomainRuleMetrics.rejected("waiting", "already_completed");
             throw new IllegalArgumentException("이미 완료된 진료는 보류로 변경할 수 없습니다.");
         }
 
@@ -155,6 +158,7 @@ public class WaitingServiceImpl implements WaitingService {
 
         if ("completed".equals(waiting.getState())) {
             BusinessSpan.failure("WAITING_ALREADY_COMPLETED");
+            DomainRuleMetrics.rejected("waiting", "already_completed");
             throw new IllegalArgumentException("이미 완료된 진료입니다.");
         }
 
@@ -180,6 +184,7 @@ public class WaitingServiceImpl implements WaitingService {
 
         if ("completed".equals(waiting.getState())) {
             BusinessSpan.failure("WAITING_ALREADY_COMPLETED");
+            DomainRuleMetrics.rejected("waiting", "already_completed");
             throw new IllegalArgumentException("이미 완료된 진료는 보류로 변경할 수 없습니다.");
         }
 

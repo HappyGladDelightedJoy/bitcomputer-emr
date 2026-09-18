@@ -9,6 +9,7 @@ import com.example.bitcomputer.entity.HistoryDisease;
 import com.example.bitcomputer.model.HistoryDiseaseDTO;
 import com.example.bitcomputer.observability.AuditEvents;
 import com.example.bitcomputer.observability.BusinessSpan;
+import com.example.bitcomputer.observability.DomainRuleMetrics;
 import com.example.bitcomputer.service.HistoryDiseaseService;
 import jakarta.persistence.EntityNotFoundException;
 import jakarta.transaction.Transactional;
@@ -115,6 +116,7 @@ public class HistoryDiseaseServiceImpl implements HistoryDiseaseService {
                 .anyMatch(hd -> hd.getCode().equals(disease.getCode()));
         
         if (alreadyExists) {
+            DomainRuleMetrics.rejected("history_disease", "duplicate_code");
             throw new IllegalArgumentException("Disease already exists for this history");
         }
 
