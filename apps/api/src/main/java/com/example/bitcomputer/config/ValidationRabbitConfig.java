@@ -46,6 +46,13 @@ public class ValidationRabbitConfig {
         return template;
     }
 
+    /**
+     * 검증·진단서 결과 큐가 함께 쓰는 팩토리다({@link CertificateRabbitConfig} 는 자기 팩토리를
+     * 따로 만들지 않는다). DLQ 가 없으므로 처리하지 못한 메시지를 requeue 하면
+     * 롤백 → 재전달 → 롤백이 무한 반복된다. requeue 를 꺼서 실패한 메시지는 컨테이너가
+     * 버리고 로그만 남긴다 - job 은 종료 상태가 아니게 남고, 정합성 점검
+     * (validation_stuck·certificate sweeper)으로 드러난다.
+     */
     @Bean
     public SimpleRabbitListenerContainerFactory rabbitListenerContainerFactory(
             ConnectionFactory connectionFactory,
@@ -53,6 +60,7 @@ public class ValidationRabbitConfig {
         SimpleRabbitListenerContainerFactory factory = new SimpleRabbitListenerContainerFactory();
         factory.setConnectionFactory(connectionFactory);
         factory.setMessageConverter(jsonMessageConverter);
+        factory.setDefaultRequeueRejected(false);
         return factory;
     }
 }
