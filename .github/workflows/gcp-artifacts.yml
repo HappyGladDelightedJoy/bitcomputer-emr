@@ -1,0 +1,144 @@
+name: GCP DR artifacts
+
+on:
+  pull_request:
+    paths: ['.github/gcp/**', '.github/workflows/gcp-artifacts.yml']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 검증 후 GCP Artifact Registry에 게시 (main 전용)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: gcp-dr-artifacts-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install PyYAML==6.0.3
+      - run: python -m unittest discover -s .github/gcp/tests -v
+
+  verify:
+    needs: contracts
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '23'
+      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+      - name: API 회귀 검사 (기존 CI 제외 규칙 유지)
+        working-directory: apps/api
+        run: bash gradlew test --init-script "$GITHUB_WORKSPACE/.github/ci/exclude-known-failures.init.gradle"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: 웹 회귀 검사
+        working-directory: apps/web
+        run: |
+          corepack enable
+          yarn install --immutable
+          yarn lint
+          yarn test
+      - name: 일회용 테스트 환경값
+        run: |
+          set -euo pipefail
+          pw=$(openssl rand -hex 24)
+          jwt=$(openssl rand -hex 64)
+          printf 'MYSQL_ROOT_PASSWORD=%s\nMYSQL_PASSWORD=%s\nJWT_SECRET=%s\nBOOTSTRAP_SUPERUSER_PASSWORD=%s\n' "$pw" "$pw" "$jwt" "$pw" > "$RUNNER_TEMP/dr.env"
+      - name: 두 앱 빌드 및 AI·MQ 없는 DR 스택 검사
+        run: |
+          docker compose -f infra/docker-compose.dr.yml -f .github/gcp/compose.ci.yml --env-file "$RUNNER_TEMP/dr.env" -p gcp-dr-ci up -d --build --wait --wait-timeout 420
+          curl -fsS http://localhost:8081/actuator/health
+          curl -fsS http://localhost:3001/healthz
+          services=$(docker compose -f infra/docker-compose.dr.yml -f .github/gcp/compose.ci.yml --env-file "$RUNNER_TEMP/dr.env" -p gcp-dr-ci ps --format '{{.Service}}' | sort | tr '\n' ' ')
+          test "$services" = 'frontend mysql redis spring-boot '
+      - name: frontend 취약점 게이트
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: bitcomputer-frontend:local
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: API 취약점 게이트
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: bitcomputer-spring-boot:local
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: 검사한 이미지 보관
+        run: |
+          mkdir -p "$RUNNER_TEMP/dr-images"
+          docker save bitcomputer-frontend:local bitcomputer-spring-boot:local | gzip > "$RUNNER_TEMP/dr-images/images.tar.gz"
+          cd "$RUNNER_TEMP/dr-images"
+          sha256sum images.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gcp-dr-images
+          path: ${{ runner.temp }}/dr-images
+          retention-days: 3
+      - name: 테스트 스택 정리
+        if: always()
+        run: docker compose -f infra/docker-compose.dr.yml -f .github/gcp/compose.ci.yml --env-file "$RUNNER_TEMP/dr.env" -p gcp-dr-ci down -v
+
+  publish:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
+    runs-on: ubuntu-latest
+    environment: gcp-dr
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      REGISTRY: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GCP_IMAGES_REPOSITORY }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: gcp-dr-images
+          path: ${{ runner.temp }}/dr-images
+      - name: 빌드 산출물 무결성 확인
+        run: |
+          cd "$RUNNER_TEMP/dr-images"
+          sha256sum -c SHA256SUMS
+          docker load -i images.tar.gz
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_PUBLISH_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+        with:
+          version: v0.22.1
+      - name: 검사 도구 준비
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: bitcomputer-frontend:local
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: 검증한 revision 게시·기존 태그 재검사
+        run: |
+          gcloud auth configure-docker "${REGISTRY%%/*}" --quiet
+          python .github/gcp/publish.py --registry "$REGISTRY" --sha "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/published"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gcp-dr-published-digests
+          path: ${{ runner.temp }}/published
+          retention-days: 30
