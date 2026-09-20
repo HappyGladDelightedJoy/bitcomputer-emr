@@ -21,6 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -47,18 +48,22 @@ class RadiologyReportControllerTest {
 
     @Test
     void reportPreservesDisabledAi503() throws Exception {
-        when(service.processRadiologyReport(any())).thenAnswer(invocation -> {
-            AiFeatures.forTest(false).requireEnabled();
-            return null;
-        });
+        RadiologyReportController controller = new RadiologyReportController(
+                service,
+                mock(ImageStorageUtil.class),
+                AiFeatures.forTest(false));
+        MockMvc disabledMockMvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
 
-        mockMvc.perform(post("/api/radiology/report")
+        disabledMockMvc.perform(post("/api/radiology/report")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsBytes(requestBody())))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(content().string(containsString("AI")))
                 .andExpect(content().string(containsString("DR")))
                 .andExpect(this::assertAiDisabledReason);
+        verifyNoInteractions(service);
     }
 
     @Test
@@ -95,6 +100,18 @@ class RadiologyReportControllerTest {
     void reportKeepsUpstream500ReasonOutOfResponse() throws Exception {
         when(service.processRadiologyReport(any())).thenThrow(
                 new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "sensitive upstream detail"));
+
+        mockMvc.perform(post("/api/radiology/report")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(requestBody())))
+                .andExpect(status().isInternalServerError())
+                .andExpect(content().string(""));
+    }
+
+    @Test
+    void reportSanitizesServiceOriginated503() throws Exception {
+        when(service.processRadiologyReport(any())).thenThrow(
+                new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "sensitive upstream detail"));
 
         mockMvc.perform(post("/api/radiology/report")
                         .contentType(MediaType.APPLICATION_JSON)

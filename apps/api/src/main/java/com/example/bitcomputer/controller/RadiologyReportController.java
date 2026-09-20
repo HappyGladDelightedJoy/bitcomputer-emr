@@ -12,7 +12,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDate;
 import java.util.Date;
@@ -39,14 +38,11 @@ public class RadiologyReportController {
     @PostMapping("/report")
     public ResponseEntity<RadiologyAnalysisResponseDTO> processRadiologyReport(
             @RequestBody RadiologyReportRequestDTO request) {
+        aiFeatures.requireEnabled();
+
         try {
             RadiologyAnalysisResponseDTO response = radiologyReportService.processRadiologyReport(request);
             return ResponseEntity.ok(response);
-        } catch (ResponseStatusException e) {
-            if (e.getStatusCode().equals(HttpStatus.SERVICE_UNAVAILABLE)) {
-                throw e;
-            }
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         } catch (Exception e) {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
