@@ -1,5 +1,6 @@
 package com.example.bitcomputer.controller;
 
+import com.example.bitcomputer.config.AiFeatures;
 import com.example.bitcomputer.model.CertificateEvaluationRequestDTO;
 import com.example.bitcomputer.model.CertificateEvaluationResultDTO;
 import com.example.bitcomputer.service.CertificateEvaluationService;
@@ -17,9 +18,13 @@ import com.example.bitcomputer.observability.SafeDiagnostic;
 public class CertificateEvaluationController {
 
     private final CertificateEvaluationService certificateEvaluationService;
+    private final AiFeatures aiFeatures;
 
-    public CertificateEvaluationController(CertificateEvaluationService certificateEvaluationService) {
+    public CertificateEvaluationController(
+            CertificateEvaluationService certificateEvaluationService,
+            AiFeatures aiFeatures) {
         this.certificateEvaluationService = certificateEvaluationService;
+        this.aiFeatures = aiFeatures;
     }
 
     /**
@@ -28,6 +33,8 @@ public class CertificateEvaluationController {
      */
     @PostMapping("/evaluate")
     public ResponseEntity<?> evaluate(@RequestBody CertificateEvaluationRequestDTO request) {
+        aiFeatures.requireEnabled();
+
         if (request.getMedicalCertificate() == null || request.getMedicalCertificate().isBlank()
                 || request.getDiseaseCode() == null || request.getDiseaseCode().isBlank()
                 || request.getPrescriptionCode() == null || request.getPrescriptionCode().isBlank()
