@@ -18,6 +18,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Map;
@@ -121,6 +122,8 @@ public class AgentDocumentController {
             log.warn("진단서 생성 - 대상 없음 - {}", SafeDiagnostic.error(e));
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
                     .body(Map.of("error", e.getMessage()));
+        } catch (ResponseStatusException e) {
+            throw e;
         } catch (Exception e) {
             log.error("진단서 생성 오류 - {}", SafeDiagnostic.error(e));
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -155,6 +158,8 @@ public class AgentDocumentController {
         } catch (IllegalArgumentException e) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                     .body(Map.of("error", e.getMessage()));
+        } catch (ResponseStatusException e) {
+            throw e;
         } catch (Exception e) {
             log.error("진단서 테스트 생성 오류 - {}", SafeDiagnostic.error(e));
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
