@@ -4,12 +4,19 @@ import org.mockito.Mockito;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
 @TestConfiguration
 public class TestRedisConfig {
+
+    // The test profile excludes RedisAutoConfiguration, which now owns the production factory.
+    @Bean
+    public LettuceConnectionFactory redisConnectionFactory() {
+        return Mockito.mock(LettuceConnectionFactory.class);
+    }
 
     // AppConfig 가 이미 같은 타입의 RedisTemplate 빈을 정의하고 있고, 두 @Configuration
     // 클래스의 처리 순서가 보장되지 않아 같은 빈 이름으로 override 를 노려도 실제 Lettuce
