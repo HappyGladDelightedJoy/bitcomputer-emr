@@ -23,6 +23,7 @@ import java.util.Properties;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * OTel 자바 에이전트를 고정한 파일 셋이 서로 어긋나지 않는지 본다.
@@ -89,6 +90,22 @@ class ObservabilityVersionsTest {
                 .contains("tasks.register('otelAgent')");
         // SDK 가 들어오면 Boot 자동 설정이 에이전트와 별개인 두 번째 SDK 를 띄운다.
         assertThat(build).doesNotContain("opentelemetry-sdk");
+    }
+
+    @Test
+    @DisplayName("OTel SDK 가 클래스패스에 없다")
+    void otelSdkIsNotOnTheClasspath() {
+        // build.gradle 문자열 검사만으로는 부족하다 - 다른 의존성이 SDK 를 추이적으로
+        // 끌고 들어와도 선언은 깨끗해 보인다. 실제 클래스 로딩으로 확인한다.
+        // (에이전트가 띄우는 SDK 와 앱이 띄우는 SDK 가 겹치면 지표가 둘로 갈린다.)
+        for (String sdkClass : List.of(
+                "io.opentelemetry.sdk.OpenTelemetrySdk",
+                "io.opentelemetry.sdk.autoconfigure.AutoConfiguredOpenTelemetrySdk",
+                "io.opentelemetry.sdk.metrics.SdkMeterProvider")) {
+            assertThatThrownBy(() -> Class.forName(sdkClass))
+                    .as("OTel SDK 클래스 %s 가 클래스패스에 있다", sdkClass)
+                    .isInstanceOf(ClassNotFoundException.class);
+        }
     }
 
     @Test

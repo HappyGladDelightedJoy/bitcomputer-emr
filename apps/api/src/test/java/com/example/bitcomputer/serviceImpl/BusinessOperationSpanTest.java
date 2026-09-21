@@ -5,6 +5,8 @@ import com.example.bitcomputer.Repository.DeptRepository;
 import com.example.bitcomputer.Repository.DiagnoseRepository;
 import com.example.bitcomputer.Repository.HistoryDiagnoseRepository;
 import com.example.bitcomputer.Repository.HistoryRepository;
+import com.example.bitcomputer.cache.HistoryDiagnoseCache;
+import com.example.bitcomputer.cache.PatientHistoryCache;
 import com.example.bitcomputer.Repository.PatientRepository;
 import com.example.bitcomputer.Repository.UserRepository;
 import com.example.bitcomputer.Repository.WaitingRepository;
@@ -250,7 +252,8 @@ class BusinessOperationSpanTest {
         dto.setPatientId(PATIENT_ID);
         dto.setDeptId(1);
 
-        new HistoryServiceImpl(historyRepository, mock(PatientRepository.class)).writeHistory(dto);
+        new HistoryServiceImpl(historyRepository, mock(PatientRepository.class),
+                mock(PatientHistoryCache.class)).writeHistory(dto);
 
         assertThat(span.attributes)
                 .containsEntry("emr.operation", "treatment.history_create")
@@ -272,7 +275,8 @@ class BusinessOperationSpanTest {
         HistoryDiagnoseRepository historyDiagnoseRepository = mock(HistoryDiagnoseRepository.class);
         when(historyDiagnoseRepository.saveAll(anyList())).thenAnswer(inv -> inv.getArgument(0));
 
-        new HistoryDiagnoseServiceImpl(historyDiagnoseRepository, historyRepository, diagnoseRepository)
+        new HistoryDiagnoseServiceImpl(historyDiagnoseRepository, historyRepository, diagnoseRepository,
+                mock(HistoryDiagnoseCache.class), mock(PatientHistoryCache.class))
                 .setDiagnosesForHistory(7, 11, List.of(diagnoseRef(1), diagnoseRef(2)));
 
         assertThat(span.attributes)

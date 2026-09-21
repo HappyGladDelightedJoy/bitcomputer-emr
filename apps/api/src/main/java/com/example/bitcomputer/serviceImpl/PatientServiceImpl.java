@@ -1,6 +1,7 @@
 package com.example.bitcomputer.serviceImpl;
 
 import com.example.bitcomputer.Repository.PatientRepository;
+import com.example.bitcomputer.cache.CacheNames;
 import com.example.bitcomputer.entity.Employee;
 import com.example.bitcomputer.entity.Patient;
 import com.example.bitcomputer.entity.Role;
@@ -9,6 +10,9 @@ import com.example.bitcomputer.observability.BusinessSpan;
 import com.example.bitcomputer.observability.DomainRuleMetrics;
 import com.example.bitcomputer.service.PatientService;
 
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.cache.annotation.Caching;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -26,6 +30,20 @@ public class PatientServiceImpl implements PatientService {
         this.patientRepository = patientRepository;
     }
 
+    /**
+     * 읽기가 아니라 upsert 다 - 캐시하지 않고 <b>지우기만</b> 한다.
+     *
+     * <p>키를 {@code #result.id} 에서 뽑는 이유: 기존 환자 갱신 경로(주민번호가 이미 있는
+     * 경우)는 id 가 인자에 없다. 요청 본문에는 주민번호만 있고 환자 id 는 조회 결과에서
+     * 나온다. {@code beforeInvocation} 기본값(false)이라 evict 는 메서드가 정상 반환한
+     * 뒤 실행되고, 그때 {@code #result} 가 바인딩돼 있다(예외로 끝나면 쓰기도 없었으므로
+     * 지울 것도 없다).
+     */
+    @Caching(evict = {
+            @CacheEvict(cacheNames = CacheNames.PATIENT,
+                    key = "T(com.example.bitcomputer.cache.CacheKeys).id(#result.id)"),
+            @CacheEvict(cacheNames = CacheNames.PATIENTS_ALL, key = "'all'")
+    })
     @Override
     public PatientDTO createPatient(PatientDTO request) {
         BusinessSpan.operation("reception.patient_register");
@@ -68,6 +86,10 @@ public class PatientServiceImpl implements PatientService {
         return mapToDto(saved);
     }
 
+    // 없는 환자는 ResponseStatusException(404)로 끝나고, @Cacheable 은 예외를 캐시하지
+    // 않는다 - 404 가 TTL 동안 굳지 않는다.
+    @Cacheable(cacheNames = CacheNames.PATIENT,
+            key = "T(com.example.bitcomputer.cache.CacheKeys).id(#id)")
     @Override
     public PatientDTO searchPatientById(int id) {
         BusinessSpan.operation("patient.lookup");
@@ -92,6 +114,15 @@ public class PatientServiceImpl implements PatientService {
         return mapToDto(patient);
     }
 
+    /**
+     * 이번 PR 에서 가장 이득이 큰 대상이다. PR #25 이후 대기 화면(WaitingStatus - 대시보드에
+     * 환자접수/진료실로 두 번 마운트된다)과 진단서 화면(CertificatePatientSearch)이 열릴
+     * 때마다 전 환자를 내려받는다.
+     *
+     * <p>인자가 없으므로 키는 고정 문자열 하나다. 값에 전 환자의 주민등록번호가 들어간다는
+     * 점은 PR 본문에 적어 둔다.
+     */
+    @Cacheable(cacheNames = CacheNames.PATIENTS_ALL, key = "'all'")
     @Override
     public List<PatientDTO> getAllPatients() {
         BusinessSpan.operation("patient.list");
