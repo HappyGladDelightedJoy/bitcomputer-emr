@@ -90,7 +90,7 @@ def main():
     args = parser.parse_args()
     try:
         publish(args.registry, args.sha, args.repository, Path(args.output))
-        print('검증한 핵심 앱 두 개 게시/재사용 완료. GitOps values 반영·병합·DR 전환은 별도 승인입니다.')
+        print('검증한 핵심 앱 두 개 게시/재사용 완료. 다음 job에서 GitOps PR을 제안하며 병합·DR 전환은 사람이 수행합니다.')
         return 0
     except (PublishError, ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
         print(f'중단: {exc}', file=sys.stderr)
