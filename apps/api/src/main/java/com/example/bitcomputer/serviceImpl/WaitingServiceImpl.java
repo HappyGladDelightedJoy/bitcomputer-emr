@@ -69,6 +69,26 @@ public class WaitingServiceImpl implements WaitingService {
     public List<WaitingDTO> getWaitingList() {
         BusinessSpan.operation("reception.list");
         List<Waiting> waitingList = waitingRepository.findAll();
+        // 필터가 없으므로 itemCount 는 테이블 전체 행 수와 같다(completed 포함).
+        BusinessSpan.itemCount(waitingList.size());
+        BusinessSpan.success();
+
+        return waitingList.stream()
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public List<WaitingDTO> getWaitingList(List<String> states) {
+        // completed 를 무조건 빼지 않는다 - 완료 탭·완료 환자 조회가 이 목록에 의존한다.
+        // 값이 없으면 지금까지와 같은 findAll() 경로를 그대로 탄다(하위 호환).
+        if (states == null || states.isEmpty()) {
+            return getWaitingList();
+        }
+
+        BusinessSpan.operation("reception.list");
+        List<Waiting> waitingList = waitingRepository.findByStateIn(states);
+        // state 필터가 있으므로 itemCount 는 findAll() 전체가 아니라 필터를 통과한 건수다.
         BusinessSpan.itemCount(waitingList.size());
         BusinessSpan.success();
 

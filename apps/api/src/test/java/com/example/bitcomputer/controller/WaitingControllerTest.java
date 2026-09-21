@@ -134,6 +134,44 @@ class WaitingControllerTest {
             mockMvc.perform(get("/api/waiting/get_list"))
                     .andExpect(status().isInternalServerError());
         }
+
+        @Test
+        @DisplayName("state 파라미터가 없으면 무필터(getWaitingList()) 메서드만 호출한다")
+        void getList_noStateParam_callsUnfilteredMethod() throws Exception {
+            when(waitingService.getWaitingList()).thenReturn(Collections.emptyList());
+
+            mockMvc.perform(get("/api/waiting/get_list"))
+                    .andExpect(status().isOk());
+
+            Mockito.verify(waitingService).getWaitingList();
+            Mockito.verify(waitingService, Mockito.never()).getWaitingList(Mockito.anyList());
+        }
+
+        @Test
+        @DisplayName("state 파라미터가 있으면 필터 메서드로 그 값을 그대로 전달한다")
+        void getList_withStateParam_callsFilteredMethodWithGivenState() throws Exception {
+            WaitingDTO completed = new WaitingDTO();
+            completed.setPatientId(3);
+            when(waitingService.getWaitingList(List.of("completed"))).thenReturn(List.of(completed));
+
+            mockMvc.perform(get("/api/waiting/get_list").param("state", "completed"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(1)));
+
+            Mockito.verify(waitingService).getWaitingList(List.of("completed"));
+            Mockito.verify(waitingService, Mockito.never()).getWaitingList();
+        }
+
+        @Test
+        @DisplayName("state 파라미터에 콤마로 여러 상태를 넘기면 분리해서 전달한다")
+        void getList_withMultipleStateParam_splitsByComma() throws Exception {
+            when(waitingService.getWaitingList(List.of("waiting", "hold"))).thenReturn(Collections.emptyList());
+
+            mockMvc.perform(get("/api/waiting/get_list").param("state", "waiting,hold"))
+                    .andExpect(status().isOk());
+
+            Mockito.verify(waitingService).getWaitingList(List.of("waiting", "hold"));
+        }
     }
 
     @Nested

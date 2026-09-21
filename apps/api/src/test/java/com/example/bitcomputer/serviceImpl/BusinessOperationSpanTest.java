@@ -13,6 +13,7 @@ import com.example.bitcomputer.entity.Employee;
 import com.example.bitcomputer.entity.History;
 import com.example.bitcomputer.entity.Patient;
 import com.example.bitcomputer.entity.Role;
+import com.example.bitcomputer.entity.Waiting;
 import com.example.bitcomputer.exception.InvalidCredentialsException;
 import com.example.bitcomputer.jwt.JwtTokenProvider;
 import com.example.bitcomputer.model.HistoryDTO;
@@ -39,6 +40,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -182,6 +185,60 @@ class BusinessOperationSpanTest {
                 .containsEntry("emr.operation", "reception.register")
                 .containsEntry("emr.outcome", "success");
         assertNoPatientData();
+    }
+
+    @Test
+    void waitingListWithoutFilterIsReceptionListWithTotalItemCount() {
+        WaitingRepository waitingRepository = mock(WaitingRepository.class);
+        Waiting waitingEntry = new Waiting();
+        waitingEntry.setState("waiting");
+        Waiting completedEntry = new Waiting();
+        completedEntry.setState("completed");
+        when(waitingRepository.findAll()).thenReturn(List.of(waitingEntry, completedEntry));
+
+        new WaitingServiceImpl(waitingRepository, mock(DeptRepository.class), mock(JwtTokenProvider.class))
+                .getWaitingList();
+
+        // 필터가 없으면 itemCount 는 테이블 전체 행 수와 같다(completed 포함).
+        assertThat(span.attributes)
+                .containsEntry("emr.operation", "reception.list")
+                .containsEntry("emr.outcome", "success")
+                .containsEntry("emr.item.count", 2L);
+        assertNoPatientData();
+    }
+
+    @Test
+    void waitingListWithStateFilterIsReceptionListWithFilteredItemCount() {
+        WaitingRepository waitingRepository = mock(WaitingRepository.class);
+        Waiting completedEntry = new Waiting();
+        completedEntry.setState("completed");
+        when(waitingRepository.findByStateIn(List.of("completed"))).thenReturn(List.of(completedEntry));
+
+        new WaitingServiceImpl(waitingRepository, mock(DeptRepository.class), mock(JwtTokenProvider.class))
+                .getWaitingList(List.of("completed"));
+
+        // state 필터를 주면 itemCount 는 findAll() 전체가 아니라 필터를 통과한 건수다.
+        assertThat(span.attributes)
+                .containsEntry("emr.operation", "reception.list")
+                .containsEntry("emr.outcome", "success")
+                .containsEntry("emr.item.count", 1L);
+        verify(waitingRepository, never()).findAll();
+        assertNoPatientData();
+    }
+
+    @Test
+    void waitingListWithEmptyStateFilterFallsBackToFindAll() {
+        WaitingRepository waitingRepository = mock(WaitingRepository.class);
+        when(waitingRepository.findAll()).thenReturn(List.of());
+
+        new WaitingServiceImpl(waitingRepository, mock(DeptRepository.class), mock(JwtTokenProvider.class))
+                .getWaitingList(List.of());
+
+        assertThat(span.attributes)
+                .containsEntry("emr.operation", "reception.list")
+                .containsEntry("emr.outcome", "success")
+                .containsEntry("emr.item.count", 0L);
+        verify(waitingRepository, never()).findByStateIn(anyList());
     }
 
     @Test

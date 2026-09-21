@@ -4,7 +4,8 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { Badge, Button, EmptyState, Panel, Table, rowActivateProps } from "@/components/ui";
 import styles from "./WaitingStatus.module.css";
 import { PatientInfo } from "./PatientInfoBar";
-import { get, post, put, del } from "@/services/http/client";
+import { get, put, del } from "@/services/http/client";
+import { getAllPatients } from "@services/certificate";
 
 interface WaitingPatient {
   id: number;
@@ -74,23 +75,33 @@ export default function WaitingStatus({ onPatientSelect }: WaitingStatusProps = 
   const contextMenuRef = useRef<HTMLDivElement>(null);
 
   // 환자 정보 가져오기
-  const fetchPatientInfos = useCallback(async (waitingData: WaitingPatient[]) => {
-    const patientIds = [...new Set(waitingData.map(w => w.patientId))];
-    const patientMap = new Map<number, PatientDetail>();
+  //
+  // 예전에는 대기 목록의 고유 patientId 마다 POST search_patient 를 순차
+  // 호출했다(N+1). 실측(2026-09-21, 12시간)으로 get_list 8건에 search_patient
+  // 622건 - 한 번 열 때 약 78번, 이 컴포넌트가 대시보드에 두 번 마운트되는
+  // 것(page.tsx 환자접수/진료실)까지 겹친 값이다. GET /api/patients/get_all
+  // 한 번으로 대체해 N+1 을 없앤다.
+  const fetchPatientInfos = useCallback(async () => {
+    try {
+      const patients = await getAllPatients();
+      const patientMap = new Map<number, PatientDetail>();
 
-    for (const patientId of patientIds) {
-      try {
-        const patientInfo = await post<PatientDetail>(
-          `/api/patients/search_patient/${patientId}`,
-          {}
-        );
-        patientMap.set(patientId, patientInfo);
-      } catch (error) {
-        console.error(`환자 정보 조회 실패 (ID: ${patientId}):`, error);
+      for (const patient of patients) {
+        patientMap.set(patient.id, {
+          id: patient.id,
+          name: patient.name,
+          phoneNumber: patient.phoneNumber,
+          identityNumber: patient.identityNumber,
+          visitNumber: patient.visitNumber,
+          birth: patient.birth,
+          gender: patient.gender,
+        });
       }
-    }
 
-    setPatientInfoMap(patientMap);
+      setPatientInfoMap(patientMap);
+    } catch (error) {
+      console.error("환자 정보 조회 실패:", error);
+    }
   }, []);
 
   // 대기 목록 가져오기
@@ -105,7 +116,7 @@ export default function WaitingStatus({ onPatientSelect }: WaitingStatusProps = 
       setWaitingList(data);
 
       // 환자 정보도 함께 가져오기
-      await fetchPatientInfos(data);
+      await fetchPatientInfos();
 
     } catch (error) {
       console.error("대기 목록 조회 실패:", error);

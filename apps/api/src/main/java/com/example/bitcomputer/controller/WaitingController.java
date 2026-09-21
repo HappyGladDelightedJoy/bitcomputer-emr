@@ -7,7 +7,9 @@ import com.example.bitcomputer.service.WaitingService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/waiting")
@@ -43,21 +45,30 @@ public class WaitingController {
         }
     }
 
+    // state 파라미터는 선택이다. 생략하면 지금까지와 같이 completed 를 포함한 전체를
+    // 반환한다(하위 호환) - 완료 탭·완료 환자 조회가 이 기본 동작에 의존한다.
+    // 콤마로 여러 state 를 함께 넘길 수 있다(예: state=waiting,hold).
     @GetMapping("/get_list")
-    public ResponseEntity<List<WaitingDTO>> getWaitingList() {
+    public ResponseEntity<List<WaitingDTO>> getWaitingList(
+            @RequestParam(value = "state", required = false) String state) {
         try {
-            List<WaitingDTO> waitingList = waitingService.getWaitingList();
+            List<WaitingDTO> waitingList = (state == null || state.isBlank())
+                    ? waitingService.getWaitingList()
+                    : waitingService.getWaitingList(parseStates(state));
 
-            if (waitingList != null && !waitingList.isEmpty()) {
-                return ResponseEntity.ok(waitingList);
-            } else {
-                // 빈 목록도 정상 응답으로 처리
-                return ResponseEntity.ok(waitingList);
-            }
+            // 빈 목록도 정상 응답으로 처리
+            return ResponseEntity.ok(waitingList);
 
         } catch (Exception e) {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(null);
         }
+    }
+
+    private List<String> parseStates(String state) {
+        return Arrays.stream(state.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .collect(Collectors.toList());
     }
 
     @PutMapping("{patientid}/complete")

@@ -18,6 +18,7 @@ export interface PatientDTO {
   name: string;
   phoneNumber: string;
   identityNumber: string;
+  visitNumber?: string;
   birth: string;
   gender: string;
 }
