@@ -49,7 +49,7 @@ flowchart LR
 | `POST` | `/api/patients/search_patient/{patientId}` | 환자 상세 조회 | `patient` |
 | `GET` | `/api/patients/get_all` | 전체 환자 조회 | `patient` |
 | `POST` | `/api/waiting/register` | 대기 등록 | `waiting` |
-| `GET` | `/api/waiting/get_list` | 대기 목록 조회 | `waiting` |
+| `GET` | `/api/waiting/get_list?state=...` | 대기 목록 조회. `state` 는 선택이며 콤마로 여러 값을 묶을 수 있다(예: `state=waiting,hold`). 생략하면 하위 호환으로 전체 반환 | `waiting` |
 | `PUT` | `/api/waiting/{patientId}/complete` | 환자 단위 진료 완료 | `waiting` |
 | `PUT` | `/api/waiting/entry/{waitingId}/complete` | 대기 row 단위 진료 완료 | `waiting` |
 | `PUT` | `/api/waiting/{patientId}/hold` | 보류 | `waiting` |

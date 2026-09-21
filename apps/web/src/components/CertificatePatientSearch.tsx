@@ -108,36 +108,55 @@ export default function CertificatePatientSearch({ onPatientFound }: Props) {
     setCompletedLoading(true);
     setError(null);
     try {
-      const waitingList = await get<WaitingPatient[]>("/api/waiting/get_list");
+      // 서버에 completed 만 요청한다(하위 호환 파라미터, 생략하면 지금까지와
+      // 같은 전체 응답). 환자 상세도 20건씩 순차 getPatientById(→ search_patient)
+      // 대신 get_all 한 번으로 채운다 - 실측(2026-09-21, 12시간) get_list 8건에
+      // search_patient 622건을 만든 두 N+1 중 하나였다.
+      //
+      // get_all 실패를 get_list 실패와 묶지 않는다. 예전에는 환자 상세 조회
+      // (getPatientById)가 건별로 try/catch 돼 있어 일부만 실패해도 나머지 행은
+      // 정상적으로 떴다. get_all 을 Promise.all 로 묶으면 get_all 만 실패해도
+      // 전체가 조회 실패로 처리돼 get_list 가 성공했음에도 목록 전체가 사라지는
+      // 화면 단위 퇴행이 생긴다. get_all 실패는 여기서 잡아 빈 배열로 폴백해
+      // 아래 patientById.get() 폴백 분기(환자 {id} 표시)로 넘긴다.
+      const [waitingList, allPatients] = await Promise.all([
+        get<WaitingPatient[]>("/api/waiting/get_list?state=completed"),
+        getAllPatients().catch((error) => {
+          console.error("완료 환자 상세 조회 실패:", error);
+          return [] as PatientDTO[];
+        }),
+      ]);
+      const patientById = new Map(allPatients.map((p) => [p.id, p]));
+
       const completed = waitingList
+        // 서버가 이미 걸렀지만, 파라미터가 무시되는 환경(구버전 API 등)에서도
+        // 완료가 아닌 건이 섞이지 않도록 방어적으로 한 번 더 거른다.
         .filter((item) => item.state === "completed")
         .sort((a, b) => new Date(b.entryDate).getTime() - new Date(a.entryDate).getTime())
         .slice(0, 20);
 
-      const rows: CompletedVisitPatient[] = [];
-      for (const visit of completed) {
-        try {
-          const detail = await getPatientById(visit.patientId);
-          rows.push({
+      const rows: CompletedVisitPatient[] = completed.map((visit) => {
+        const detail = patientById.get(visit.patientId);
+        if (detail) {
+          return {
             ...toCertificatePatientInfo(detail),
             waitingId: visit.id,
             entryDate: visit.entryDate,
             symptom: visit.symptom,
-          });
-        } catch {
-          rows.push({
-            patientId: visit.patientId,
-            patientNumber: String(visit.patientId),
-            patientName: visit.patientName ?? `환자 ${visit.patientId}`,
-            identityNumber: "",
-            birth: "",
-            gender: "",
-            waitingId: visit.id,
-            entryDate: visit.entryDate,
-            symptom: visit.symptom,
-          });
+          };
         }
-      }
+        return {
+          patientId: visit.patientId,
+          patientNumber: String(visit.patientId),
+          patientName: visit.patientName ?? `환자 ${visit.patientId}`,
+          identityNumber: "",
+          birth: "",
+          gender: "",
+          waitingId: visit.id,
+          entryDate: visit.entryDate,
+          symptom: visit.symptom,
+        };
+      });
 
       setCompletedPatients(rows);
       if (rows.length === 0) {

@@ -43,10 +43,10 @@ AP1의 **Browser RUM 애플리케이션**에서 받은 값만 frontend 컨테이
 | 업무 | 허용 경로와 후속 요청 |
 | --- | --- |
 | 환자 등록·대기 등록 | `patients/get_patient_id` → `waiting/register` |
-| 대기 현황 | `waiting/get_list` → `patients/search_patient/:id`; 보류·삭제는 `waiting/entry/:id/hold`, `waiting/entry/:id` |
+| 대기 현황 | `waiting/get_list` → `patients/get_all`; 보류·삭제는 `waiting/entry/:id/hold`, `waiting/entry/:id` |
 | 상병·처방 저장/TimeLine | `histories/write_history`, `histories/:id/set_diseases`, `set_diagnoses`; `search_history/:id`, `get_diseases`, `get_diagnoses`; 코드 조회 `diseases`, `diagnoses` |
 | 영상·처방 추천 | `radiology/upload-and-analyze`, `agent/prescription/recommend`, `validation-jobs/:id`, `agent/prescription/feedback`; 처방 저장은 위 별도 API |
-| 진료 완료 | `waiting/entry/:id/complete` → 대기 목록·환자 상세 재조회 |
+| 진료 완료 | `waiting/entry/:id/complete` → 대기 목록 재조회(`waiting/get_list`, `patients/get_all`) |
 | 진단서 생성·저장 | 환자 조회, `agent/document/generate`, `certificate-jobs/:id`, `agent/document/save`, `agent/document/search` |
 
 위 표의 경로에는 `/api/`가 붙는다. 동적 ID는 `:id`로 바꾸므로 개별 환자/작업을 RUM
