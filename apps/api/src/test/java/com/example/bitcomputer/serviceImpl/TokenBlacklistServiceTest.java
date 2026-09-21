@@ -4,7 +4,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
@@ -13,7 +12,6 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -68,20 +66,18 @@ class TokenBlacklistServiceTest {
     }
 
     @Test
-    @DisplayName("전환 기간에는 해시 키 다음에 옛 원문 키를 본다")
-    void legacyKeyIsCheckedAfterTheHashedKey() {
-        when(redisTemplate.hasKey(HASHED_KEY)).thenReturn(false);
+    @DisplayName("원문 키만 있으면 블랙리스트가 아니고 원문 키는 조회조차 하지 않는다")
+    void legacyKeyAloneIsNotBlacklistedAndIsNeverLookedUp() {
         when(redisTemplate.hasKey(LEGACY_KEY)).thenReturn(true);
 
-        assertThat(service.isBlacklisted(TOKEN)).isTrue();
-        InOrder order = inOrder(redisTemplate);
-        order.verify(redisTemplate).hasKey(HASHED_KEY);
-        order.verify(redisTemplate).hasKey(LEGACY_KEY);
+        assertThat(service.isBlacklisted(TOKEN)).isFalse();
+        verify(redisTemplate, never()).hasKey(LEGACY_KEY);
+        verify(redisTemplate).hasKey(HASHED_KEY);
     }
 
     @Test
-    @DisplayName("둘 다 없으면 블랙리스트가 아니다")
-    void notBlacklistedWhenNeitherKeyExists() {
+    @DisplayName("해시 키가 없으면 블랙리스트가 아니다")
+    void notBlacklistedWhenHashedKeyIsMissing() {
         when(redisTemplate.hasKey(anyString())).thenReturn(false);
 
         assertThat(service.isBlacklisted(TOKEN)).isFalse();
