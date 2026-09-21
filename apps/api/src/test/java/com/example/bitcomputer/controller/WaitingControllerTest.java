@@ -172,6 +172,26 @@ class WaitingControllerTest {
 
             Mockito.verify(waitingService).getWaitingList(List.of("waiting", "hold"));
         }
+
+        @Test
+        @DisplayName("state=\",\" 처럼 파싱 결과가 빈 값이면 무필터로 폴백하지 않고 400 Bad Request")
+        void getList_withCommaOnlyState_returnsBadRequest() throws Exception {
+            mockMvc.perform(get("/api/waiting/get_list").param("state", ","))
+                    .andExpect(status().isBadRequest());
+
+            Mockito.verify(waitingService, Mockito.never()).getWaitingList();
+            Mockito.verify(waitingService, Mockito.never()).getWaitingList(Mockito.anyList());
+        }
+
+        @Test
+        @DisplayName("state=\", ,\" 처럼 공백뿐인 토큰만 있어도 400 Bad Request")
+        void getList_withBlankTokensState_returnsBadRequest() throws Exception {
+            mockMvc.perform(get("/api/waiting/get_list").param("state", ", ,"))
+                    .andExpect(status().isBadRequest());
+
+            Mockito.verify(waitingService, Mockito.never()).getWaitingList();
+            Mockito.verify(waitingService, Mockito.never()).getWaitingList(Mockito.anyList());
+        }
     }
 
     @Nested

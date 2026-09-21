@@ -112,9 +112,19 @@ export default function CertificatePatientSearch({ onPatientFound }: Props) {
       // 같은 전체 응답). 환자 상세도 20건씩 순차 getPatientById(→ search_patient)
       // 대신 get_all 한 번으로 채운다 - 실측(2026-09-21, 12시간) get_list 8건에
       // search_patient 622건을 만든 두 N+1 중 하나였다.
+      //
+      // get_all 실패를 get_list 실패와 묶지 않는다. 예전에는 환자 상세 조회
+      // (getPatientById)가 건별로 try/catch 돼 있어 일부만 실패해도 나머지 행은
+      // 정상적으로 떴다. get_all 을 Promise.all 로 묶으면 get_all 만 실패해도
+      // 전체가 조회 실패로 처리돼 get_list 가 성공했음에도 목록 전체가 사라지는
+      // 화면 단위 퇴행이 생긴다. get_all 실패는 여기서 잡아 빈 배열로 폴백해
+      // 아래 patientById.get() 폴백 분기(환자 {id} 표시)로 넘긴다.
       const [waitingList, allPatients] = await Promise.all([
         get<WaitingPatient[]>("/api/waiting/get_list?state=completed"),
-        getAllPatients(),
+        getAllPatients().catch((error) => {
+          console.error("완료 환자 상세 조회 실패:", error);
+          return [] as PatientDTO[];
+        }),
       ]);
       const patientById = new Map(allPatients.map((p) => [p.id, p]));
 

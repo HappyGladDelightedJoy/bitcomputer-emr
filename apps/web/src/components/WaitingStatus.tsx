@@ -81,6 +81,13 @@ export default function WaitingStatus({ onPatientSelect }: WaitingStatusProps = 
   // 622건 - 한 번 열 때 약 78번, 이 컴포넌트가 대시보드에 두 번 마운트되는
   // 것(page.tsx 환자접수/진료실)까지 겹친 값이다. GET /api/patients/get_all
   // 한 번으로 대체해 N+1 을 없앤다.
+  //
+  // 트레이드오프: 비교한 것은 요청 건수뿐이다. get_all 은 대기 중인 고유 환자 수(상한
+  // 약 78명)가 아니라 전체 환자 수(Datadog patient.list 실측 최대 329명, 약 4배)를
+  // 매번 내려받고, 응답 PatientDTO 에는 전 환자의 identityNumber(주민등록번호)가
+  // @JsonIgnore 없이 포함된다. 현재 규모에서는 요청 수 감소 효과가 더 크다고 보지만
+  // 페이로드 크기·노출 범위는 정량 비교하지 않았다. 전체 환자 수가 늘어나면 ID 배치
+  // 조회 엔드포인트나 get_list 응답에 환자명을 조인하는 대안을 검토한다.
   const fetchPatientInfos = useCallback(async () => {
     try {
       const patients = await getAllPatients();

@@ -108,4 +108,28 @@ describe("WaitingStatus 환자 정보 조회", () => {
     expect(mockedGetAllPatients).toHaveBeenCalledTimes(2);
     expect(mockedPost).not.toHaveBeenCalled();
   });
+
+  // 리뷰 지적: 예전에는 환자별 search_patient 가 건별 try/catch 라 한 환자 조회
+  // 실패가 그 행에만 영향을 줬다. get_all 한 번으로 바꾼 뒤에는 get_all 이
+  // 실패하면 patientInfoMap 이 통째로 비어 모든 행이 "환자 {id}"/성별 '-'/생년 '-'
+  // 로 떨어진다. 화면이 완전히 비지는 않는지(대기 목록 자체는 뜨는지)와 그 폴백
+  // 표시를 고정한다.
+  it("get_all 이 실패해도 대기 목록은 폴백 표시로 뜬다", async () => {
+    mockedGet.mockResolvedValue([
+      {
+        id: 1,
+        patientId: 601,
+        deptId: 1,
+        symptom: "",
+        entryDate: "2026-09-21T09:00:00",
+        state: "waiting",
+      },
+    ]);
+    mockedGetAllPatients.mockRejectedValue(new Error("get_all failed"));
+
+    render(<WaitingStatus />);
+
+    await waitFor(() => expect(screen.getByText("환자 601")).toBeInTheDocument());
+    expect(screen.getAllByText("-").length).toBeGreaterThan(0);
+  });
 });
