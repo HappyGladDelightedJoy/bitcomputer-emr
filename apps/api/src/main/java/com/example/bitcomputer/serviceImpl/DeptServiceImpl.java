@@ -2,12 +2,15 @@ package com.example.bitcomputer.serviceImpl;
 
 import com.example.bitcomputer.Repository.DeptRepository;
 import com.example.bitcomputer.Repository.EmployeeRepository;
+import com.example.bitcomputer.cache.CacheNames;
 import com.example.bitcomputer.entity.Dept;
 import com.example.bitcomputer.entity.Employee;
 import com.example.bitcomputer.exception.DuplicateDeptNameException;
 import com.example.bitcomputer.model.DeptDTO;
 import com.example.bitcomputer.service.DeptService;
 import jakarta.persistence.EntityNotFoundException;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,6 +30,8 @@ public class DeptServiceImpl implements DeptService {
         this.employeeRepository = employeeRepository;
     }
 
+    // 부서·인원수 둘 다 PHI 가 아닌 기준 데이터다. 인자가 없어 키를 고정 문자열로 둔다.
+    @Cacheable(cacheNames = CacheNames.DEPTS, key = "'all'")
     @Override
     @Transactional(readOnly = true)
     public List<DeptDTO> findAll() {
@@ -39,6 +44,9 @@ public class DeptServiceImpl implements DeptService {
                 .collect(Collectors.toList());
     }
 
+    // CI compose e2e(test_admin_can_create_dept_and_see_it_in_list)가 생성 직후
+    // 목록에 바로 보이는 것을 검증한다 - evict 가 빠지면 최대 TTL(600초) 동안 깨진다.
+    @CacheEvict(cacheNames = CacheNames.DEPTS, allEntries = true)
     @Override
     @Transactional
     public DeptDTO create(String name) {
@@ -49,6 +57,7 @@ public class DeptServiceImpl implements DeptService {
         return new DeptDTO(saved.getId(), saved.getDept(), 0L);
     }
 
+    @CacheEvict(cacheNames = CacheNames.DEPTS, allEntries = true)
     @Override
     @Transactional
     public DeptDTO rename(int id, String name) {

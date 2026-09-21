@@ -1,6 +1,7 @@
 package com.example.bitcomputer.serviceImpl;
 
 import com.example.bitcomputer.Repository.DiseaseRepository;
+import com.example.bitcomputer.cache.CacheNames;
 import com.example.bitcomputer.entity.Disease;
 import com.example.bitcomputer.model.DiseaseDTO;
 import com.example.bitcomputer.model.PaginatedResponse;
@@ -8,6 +9,8 @@ import com.example.bitcomputer.service.DiseaseService;
 import jakarta.persistence.EntityNotFoundException;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -30,6 +33,7 @@ public class DiseaseServiceImpl implements DiseaseService {
         this.diseaseRepository = diseaseRepository;
     }
 
+    @Cacheable(cacheNames = CacheNames.DISEASE, key = "T(com.example.bitcomputer.cache.CacheKeys).id(#id)")
     @Override
     public DiseaseDTO getById(int id) {
         Disease entity = diseaseRepository.findById(id)
@@ -37,6 +41,10 @@ public class DiseaseServiceImpl implements DiseaseService {
         return toDto(entity);
     }
 
+    // PHI 없는 기준 데이터라 읽기 캐시 대상이다. query 가 전부 비어 있는 기본 목록도
+    // (이 시스템에서 가장 무거운 조회 중 하나) 여기서 제외하지 않는다.
+    @Cacheable(cacheNames = CacheNames.DISEASES,
+            key = "T(com.example.bitcomputer.cache.CacheKeys).search(#query, #code, #name, #page, #size)")
     @Override
     public PaginatedResponse<DiseaseDTO> search(String query, String code, String name, int page, int size) {
         String codeQuery = resolveSearchValue(query, code);
@@ -59,6 +67,9 @@ public class DiseaseServiceImpl implements DiseaseService {
         return new PaginatedResponse<>(items, result.getTotalElements(), result.getNumber(), result.getSize());
     }
 
+    // 새 상병명이 추가되면 search() 캐시가 stale 해진다. getById(id) 는 기존 행을
+    // 바꾸지 않으므로(코드/이름이 이미 있으면 건너뜀) 건드리지 않는다.
+    @CacheEvict(cacheNames = CacheNames.DISEASES, allEntries = true)
     @Override
     public int uploadFromExcel(File file) {
         if (file == null || !file.exists()) {

@@ -6,6 +6,7 @@ import com.example.bitcomputer.model.LoginRequestDTO;
 import com.example.bitcomputer.service.UserService;
 import com.example.bitcomputer.Repository.UserRepository;
 import com.example.bitcomputer.Repository.DeptRepository;
+import com.example.bitcomputer.cache.CacheNames;
 import com.example.bitcomputer.entity.Employee;
 import com.example.bitcomputer.entity.Role;
 import com.example.bitcomputer.exception.DuplicateUsernameException;
@@ -13,6 +14,7 @@ import com.example.bitcomputer.exception.InvalidCredentialsException;
 import com.example.bitcomputer.observability.AuditEvents;
 import com.example.bitcomputer.observability.BusinessSpan;
 import com.example.bitcomputer.service.AuditService;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import com.example.bitcomputer.jwt.JwtTokenProvider;
@@ -35,6 +37,9 @@ public class UserServiceImpl implements UserService {
         this.tokenBlacklistService = tokenBlacklistService;
     }
 
+    // 공개 가입도 부서 인원수를 바꾼다 - AdminController.createUser 와 마찬가지로
+    // DeptServiceImpl 밖의 쓰기 경로라 여기서 직접 depts 캐시를 evict 한다.
+    @CacheEvict(cacheNames = CacheNames.DEPTS, allEntries = true)
     @Override
     public void registerUser(UserRegisterDTO userRegisterDTO) {
         Employee employee = new Employee();

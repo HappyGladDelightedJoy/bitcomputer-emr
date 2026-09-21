@@ -16,9 +16,11 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.cache.annotation.CacheEvict;
 
 import com.example.bitcomputer.Repository.EmployeeRepository;
 import com.example.bitcomputer.annotation.Audited;
+import com.example.bitcomputer.cache.CacheNames;
 import com.example.bitcomputer.entity.Employee;
 import com.example.bitcomputer.entity.Role;
 import com.example.bitcomputer.jwt.JwtTokenProvider;
@@ -77,6 +79,9 @@ public class AdminController {
         return ResponseEntity.ok("Role set successfully");
     }
 
+    // 새 직원은 부서 인원수(DeptServiceImpl.findAll() 의 employeeCount)를 바꾼다 -
+    // DeptServiceImpl 밖의 쓰기 경로라 여기서 직접 depts 캐시를 evict 한다.
+    @CacheEvict(cacheNames = CacheNames.DEPTS, allEntries = true)
     @Audited(action = "USER_CREATE")
     @PostMapping("/users")
     public ResponseEntity<String> createUser(

@@ -1,6 +1,7 @@
 package com.example.bitcomputer.serviceImpl;
 
 import com.example.bitcomputer.Repository.DiagnoseRepository;
+import com.example.bitcomputer.cache.CacheNames;
 import com.example.bitcomputer.entity.Diagnose;
 import com.example.bitcomputer.model.DiagnoseDTO;
 import com.example.bitcomputer.model.PaginatedResponse;
@@ -8,6 +9,8 @@ import com.example.bitcomputer.service.DiagnoseService;
 import jakarta.persistence.EntityNotFoundException;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -30,6 +33,7 @@ public class DiagnoseServiceImpl implements DiagnoseService {
         this.diagnoseRepository = diagnoseRepository;
     }
 
+    @Cacheable(cacheNames = CacheNames.DIAGNOSE, key = "T(com.example.bitcomputer.cache.CacheKeys).id(#id)")
     @Override
     public DiagnoseDTO getById(int id) {
         Diagnose entity = diagnoseRepository.findById(id)
@@ -37,6 +41,11 @@ public class DiagnoseServiceImpl implements DiagnoseService {
         return toDto(entity);
     }
 
+    // PHI 없는 기준 데이터라 읽기 캐시 대상이다. query 가 전부 비어 있는 기본 목록
+    // (ViewDataBase.tsx 가 화면 진입 시 보내는, 이 시스템에서 가장 무거운 조회)도
+    // 여기서 제외하지 않는다 - 제외하면 정작 이득이 제일 큰 경로가 캐시되지 않는다.
+    @Cacheable(cacheNames = CacheNames.DIAGNOSES,
+            key = "T(com.example.bitcomputer.cache.CacheKeys).search(#query, #code, #name, #page, #size)")
     @Override
     public PaginatedResponse<DiagnoseDTO> search(String query, String code, String name, int page, int size) {
         String codeQuery = resolveSearchValue(query, code);
@@ -59,6 +68,9 @@ public class DiagnoseServiceImpl implements DiagnoseService {
         return new PaginatedResponse<>(items, result.getTotalElements(), result.getNumber(), result.getSize());
     }
 
+    // 새 진단명이 추가되면 search() 캐시가 stale 해진다. getById(id) 는 기존 행을
+    // 바꾸지 않으므로(코드/이름이 이미 있으면 건너뜀) 건드리지 않는다.
+    @CacheEvict(cacheNames = CacheNames.DIAGNOSES, allEntries = true)
     @Override
     public int uploadFromExcel(File file) {
         if (file == null || !file.exists()) {
