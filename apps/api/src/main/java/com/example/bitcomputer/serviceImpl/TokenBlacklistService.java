@@ -31,17 +31,10 @@ public class TokenBlacklistService {
     }
 
     public boolean isBlacklisted(String token) {
-        if (Boolean.TRUE.equals(redisTemplate.hasKey(key(token)))) {
-            return true;
-        }
-        // 전환 기간에만 옛 원문 키를 본다. 배포 전에 로그아웃한 토큰의 키는 TTL 이 토큰의 남은
-        // 수명이라 access token 유효기간(28800초)이 지나면 모두 사라진다. 그 뒤 이 조회를 지운다.
-        // 그동안 이 EXISTS 의 db.statement 는 gateway redact 가 redis 스팬에서 지운다.
-        return Boolean.TRUE.equals(redisTemplate.hasKey(BLACKLIST_PREFIX + token));
+        return Boolean.TRUE.equals(redisTemplate.hasKey(key(token)));
     }
 
     public void clearBlacklist() {
-        // 해시 키와 옛 원문 키가 둘 다 이 패턴에 걸린다.
         Set<String> keys = redisTemplate.keys(BLACKLIST_PREFIX + "*");
         if (keys != null && !keys.isEmpty()) {
             redisTemplate.delete(keys);
