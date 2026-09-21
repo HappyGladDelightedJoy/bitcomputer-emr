@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""배포 PR 을 만들기 전에 이슈 댓글로 받는 2인 승인 게이트.
+"""배포 PR 을 만들기 전에 이슈 댓글로 받는 2인 승인 게이트(요청자 + 다른 한 사람).
 
 `HappyGladDelightedJoy/bitcomputer-infra` 의 `scripts/approval.py` 복사본이다.
 원본을 고치지 않고 여기로 가져왔고, 승인·거부 키워드와 요청자 자기승인 차단은
@@ -30,9 +30,12 @@ APPROVE = {'approve', 'approved', 'lgtm'}
 DENY = {'deny', 'denied', 'reject', 'rejected'}
 LOGIN = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$')
 
-# 서로 다른 사람 둘이 승인해야 배포 PR 이 만들어진다. 한 사람이 `approve` 를
-# 두 번 적어도 한 건으로 센다(아래 decide 가 로그인으로 중복을 제거한다).
-REQUIRED_APPROVALS = 2
+# 요청자를 뺀 승인 몇 건이 모여야 배포 PR 이 만들어지는가. bitcomputer-infra 와
+# 같은 1 이다 - 커밋을 올린 사람과 승인한 사람, 둘이 본다. 승인자가 셋뿐인 팀에서
+# 2 로 올리면 요청자를 빼고 둘이 남아 운영이 뻑뻑해진다(2026-09-21 사용자 결정).
+# 한 사람이 `approve` 를 두 번 적어도 한 건으로 센다(decide 가 로그인으로 중복을
+# 제거하므로, 이 값을 올려도 혼자서는 통과하지 못한다).
+REQUIRED_APPROVALS = 1
 
 
 class ApprovalError(ValueError):
@@ -87,7 +90,7 @@ class Gate:
         require(actor, 'GITHUB_ACTOR 가 없다.')
         others = [name for name in names if name.lower() != actor.lower()]
         require(len(others) >= REQUIRED_APPROVALS,
-                f'요청자를 뺀 승인자가 {len(others)}명이다. 배포에는 서로 다른 '
+                f'요청자를 뺀 승인자가 {len(others)}명이다. 배포에는 요청자가 아닌 '
                 f'{REQUIRED_APPROVALS}명의 승인이 필요하므로 vars.DEPLOY_APPROVERS 를 늘린다.')
         return names, actor, others
 
@@ -149,12 +152,13 @@ class Gate:
             '위 실행에서 이미지 빌드·취약점 스캔·ECR 게시가 이미 끝났다. 그 실행의 로그가 '
             '무엇을 배포하는지 전부 말해 준다. 승인은 **GitOps 배포 PR 생성까지만** 풀어 '
             '주며, 그 PR 은 사람이 다시 병합해야 실제로 배포된다.\n\n'
-            f'{listed}: 서로 다른 {REQUIRED_APPROVALS}명이 `approve` 라고만 댓글을 달면 배포 PR 이 '
-            '만들어지고, 한 명이라도 `deny` 라고 달면 즉시 멈춘다. 요청자 본인의 승인은 세지 않는다.'
+            f'{listed}: 승인하려면 `approve`, 막으려면 `deny` 라고만 댓글을 단다. '
+            f'요청자를 뺀 {REQUIRED_APPROVALS}명의 승인이 모이면 배포 PR 이 만들어지고, '
+            '한 명이라도 거부하면 즉시 멈춘다. **요청자 본인은 자기 배포를 승인할 수 없다.**'
         )
 
     def decide(self, number, others, actor, deadline, poll):
-        """거부는 즉시, 승인은 서로 다른 로그인 REQUIRED_APPROVALS 개가 모일 때."""
+        """거부는 즉시, 승인은 요청자가 아닌 서로 다른 로그인 REQUIRED_APPROVALS 개가 모일 때."""
         allowed = {name.lower() for name in others}
         approvals = []
         seen = 0

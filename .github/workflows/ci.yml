@@ -712,7 +712,9 @@ jobs:
           [ "$fail" = "0" ] || exit 1
           echo "ci-gate PASS"
 
-  # 빌드 뒤·배포 앞의 2인 승인.
+  # 빌드 뒤·배포 앞의 2인 규칙: 커밋을 올린 사람과 승인하는 사람, 둘이 본다.
+  # 요청자는 자기 배포를 승인할 수 없으므로 vars.DEPLOY_APPROVERS 의 다른 한
+  # 사람이 approve 댓글을 달아야 한다. bitcomputer-infra 의 apply 와 같은 규칙이다.
   #
   # 이미지는 이 잡과 무관하게 빌드·스캔·게시까지 끝난다(build-push). 사람이 멈춰
   # 세우는 지점은 **배포 PR 을 만들기 직전** 한 곳이다 - 승인을 기다리느라 스캔
@@ -771,7 +773,7 @@ jobs:
       # 수 없는 이슈를 만들어 놓고 한 시간을 기다리지 않는다.
       - name: 승인자 목록과 입력 검증 (이슈 생성 전)
         run: python .github/ci/approval.py --check-only
-      - name: 서로 다른 두 사람의 배포 승인 대기
+      - name: 요청자가 아닌 다른 한 사람의 배포 승인 대기
         run: python .github/ci/approval.py
 
   gitops-pr:

@@ -1,11 +1,11 @@
 # EMR CI에서 GitOps 배포 PR 생성
 
-앱 PR과 GitOps PR은 사람이 병합한다. main CI의 이미지 빌드·스캔·ECR 게시와 전체 `ci-gate` 성공 후, **서로 다른 두 사람이 이슈 댓글로 승인해야** 게시된 이미지의 태그를 GitOps PR으로 제안한다. 앱 PR에 배포 이미지 전체 빌드를 추가하지 않는다.
+앱 PR과 GitOps PR은 사람이 병합한다. main CI의 이미지 빌드·스캔·ECR 게시와 전체 `ci-gate` 성공 후, **커밋을 올린 사람이 아닌 다른 한 사람이 이슈 댓글로 승인해야** 게시된 이미지의 태그를 GitOps PR으로 제안한다. 앱 PR에 배포 이미지 전체 빌드를 추가하지 않는다.
 
 ```text
 앱 PR 검사 → 사람이 main 병합
 → main 이미지 빌드·스캔·게시 + E2E·DR → 전체 ci-gate 성공
-→ 배포 승인 이슈 생성 → 서로 다른 두 사람의 approve 댓글
+→ 배포 승인 이슈 생성 → 요청자가 아닌 승인자의 approve 댓글(자기승인 불가)
 → 운영 결정·선행 실패 확인 → 게시 기록·ECR digest 재확인
 → GitOps 태그 변경 PR 생성/갱신 → GitOps 검사
 → 사람이 Merge → Argo CD 동기화
@@ -20,7 +20,7 @@
 3. 이 environment에 variable `GITOPS_APP_CLIENT_ID`와 secret `GITOPS_APP_PRIVATE_KEY`를 저장한다. private key를 repository/organization secret에 중복 저장하지 않는다. 기존 PAT `GITOPS_TOKEN`이 있다면 사용처 확인 후 폐기한다.
 4. 두 저장소의 main에 사람의 리뷰·필수 검사 등 팀의 병합 보호 규칙을 적용한다. GitOps에서는 새 커밋 시 이전 승인 무효화를 권장한다. 운영 결정 파일도 EMR main의 리뷰를 거친다.
 5. 기존 `AWS_CI_ROLE_ARN` 역할이 `gitops-prod` environment에서 오는 OIDC 인증도 허용하는지 확인한다. 이미지 게시 잡의 기존 main 인증과 `ecr:DescribeImages` 권한은 유지한다.
-6. EMR에 repository variable `DEPLOY_APPROVERS`를 만들고 배포를 승인할 수 있는 GitHub 로그인을 쉼표로 나열한다. 요청자는 자기 배포를 승인할 수 없으므로 **요청자를 뺀 이름이 항상 둘 이상 남도록** 최소 3명을 넣는다. 대기 시간은 `APPROVAL_TIMEOUT_MINUTES`(선택, 기본 60분, 1~1440)로 조정한다. 두 값 모두 secret이 아니라 variable이며 `bitcomputer-infra`의 같은 이름 variable과 용도가 같다.
+6. EMR에 repository variable `DEPLOY_APPROVERS`를 만들고 배포를 승인할 수 있는 GitHub 로그인을 쉼표로 나열한다. 현재 값은 `kjbddo,honggaheun,sooon3651`(2026-09-21 설정)이다. **요청자는 자기 배포를 승인할 수 없으므로** 요청자를 뺀 이름이 항상 하나 이상 남아야 한다 - 이름이 하나뿐이면 그 사람은 아무것도 배포할 수 없다. 대기 시간은 `APPROVAL_TIMEOUT_MINUTES`(선택, 기본 60분, 1~1440)로 조정한다. 두 값 모두 secret이 아니라 variable이며 `bitcomputer-infra`의 같은 이름 variable과 용도가 같다.
 
 `gitops-pr`은 이 environment를 사용한다. `actions/create-github-app-token`은 대상 저장소와 쓰기 권한을 제한해 단기 토큰을 발급하고 작업 종료 시 폐기한다. 스크립트의 `GITOPS_TOKEN` 환경변수는 이 토큰이며 PAT secret을 읽지 않는다. 기본 EMR `GITHUB_TOKEN`은 EMR 실행·운영 결정 조회에 사용한다. [App 토큰 액션](https://github.com/actions/create-github-app-token), [environment 접근 제어](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
 
@@ -40,9 +40,9 @@ environment를 지정하면 AWS OIDC의 `sub`도 환경 기준으로 바뀐다. 
 
 이 설정은 별도 운영 적용 사항이다. 로컬 테스트 통과를 App 설치, environment 보호, AWS 신뢰 정책 또는 실제 배포 검증 완료로 간주하지 않는다.
 
-## 배포 승인 게이트(2인)
+## 배포 승인 게이트(2인 규칙)
 
-빌드 **뒤**, 배포 **앞**에 사람이 한 번 멈춘다. 이미지 빌드·스캔·ECR 게시(`build-push`)는 승인과 무관하게 끝난다 - 승인자가 읽을 스캔 결과가 먼저 있어야 하고, 게시된 이미지는 GitOps PR이 태그를 올리기 전까지 아무도 당기지 않는다. 승인이 없으면 `gitops-pr`이 돌지 않아 배포 제안 자체가 만들어지지 않는다.
+빌드 **뒤**, 배포 **앞**에 사람이 한 번 멈춘다. 커밋을 올린 사람과 승인하는 사람, 둘이 본다 - `bitcomputer-infra`의 apply와 같은 규칙이다. 요청자는 자기 배포를 승인할 수 없으므로 승인 댓글은 항상 다른 사람에게서 온다. 이미지 빌드·스캔·ECR 게시(`build-push`)는 승인과 무관하게 끝난다 - 승인자가 읽을 스캔 결과가 먼저 있어야 하고, 게시된 이미지는 GitOps PR이 태그를 올리기 전까지 아무도 당기지 않는다. 승인이 없으면 `gitops-pr`이 돌지 않아 배포 제안 자체가 만들어지지 않는다.
 
 `deploy-approval` 잡이 게이트다. `needs: [changes, build-push, ci-gate]`로 빌드 뒤에 서고, `gitops-pr`이 `needs`에 이 잡을 넣고 `needs.deploy-approval.result == 'success'`만 인정한다. 건너뛴(`skipped`) 게이트는 승인을 대신하지 않는다.
 
@@ -58,7 +58,7 @@ main push에서 전체 `ci-gate`와 `build-push`가 성공하고, 바뀐 서비�
 
 ### 누가 어떤 댓글을 다는가
 
-`vars.DEPLOY_APPROVERS`에 있는 사람이 이슈에 댓글로 **`approve`**(또는 `approved`, `lgtm`)만 적는다. **서로 다른 두 사람**의 승인이 모이면 배포 PR 생성이 이어진다. 같은 사람이 두 번 적어도 한 건이고, 요청자 본인의 승인과 목록 밖 사람의 댓글은 세지 않는다. 문장 속에 섞인 단어는 읽지 않으므로 댓글 하나에 키워드만 적는다. 다른 말은 별도 댓글로 남긴다.
+`vars.DEPLOY_APPROVERS`(현재 `kjbddo`, `honggaheun`, `sooon3651`)에 있는 사람이 이슈에 댓글로 **`approve`**(또는 `approved`, `lgtm`)만 적는다. **요청자가 아닌 승인자 한 사람**의 승인이면 배포 PR 생성이 이어진다. 예를 들어 `kjbddo`가 올린 커밋은 `honggaheun` 또는 `sooon3651`이 승인한다. **요청자 본인의 승인은 세지 않으며**, 목록 밖 사람의 댓글도 세지 않는다. 같은 사람이 두 번 적어도 한 건이다. 문장 속에 섞인 단어는 읽지 않으므로 댓글 하나에 키워드만 적는다. 다른 말은 별도 댓글로 남긴다.
 
 막을 때는 **`deny`**(또는 `denied`, `reject`, `rejected`)를 적는다. 한 명이라도 거부하면 즉시 멈추고, 이미 모인 승인은 무효가 된다.
 
@@ -78,7 +78,7 @@ main push에서 전체 `ci-gate`와 `build-push`가 성공하고, 바뀐 서비�
 
 `vars.AWS_CI_ROLE_ARN`이 비어 있으면(포크, 변수 미설정) `gitops-pr`과 마찬가지로 `deploy-approval`도 통째로 건너뛴다. 배포가 없으므로 승인도 요청하지 않는다. 이때 `ci-gate`는 영향을 받지 않는다 - 게이트는 `ci-gate`의 `needs`에 들어 있지 않으므로 브랜치 보호의 필수 검사를 막지 않는다.
 
-`vars.AWS_CI_ROLE_ARN`은 있는데 `DEPLOY_APPROVERS`가 없거나 요청자를 뺀 승인자가 둘이 안 되면 게이트는 **실패한다**(이슈를 열기 전에). 배포 PR은 만들어지지 않고 빌드·스캔 결과는 남는다. 승인 없이 배포되는 경로는 만들지 않는다.
+`vars.AWS_CI_ROLE_ARN`은 있는데 `DEPLOY_APPROVERS`가 없거나, 요청자를 빼고 나면 승인할 사람이 아무도 남지 않으면 게이트는 **실패한다**(이슈를 열기 전에). 배포 PR은 만들어지지 않고 빌드·스캔 결과는 남는다. 승인 없이 배포되는 경로는 만들지 않는다.
 
 
 ## 태그와 브랜치 처리
@@ -166,7 +166,7 @@ main CI와 제안 잡의 `queue: max`는 기존 대기 실행을 보존한다. G
 - 재실행은 원래 커밋의 workflow를 사용한다. 수정 전 코드에 새 로직이 소급 적용되지 않는다. 예전 PAT은 폐기하고 예전 구현의 수동 재실행 대신 새 실행 또는 검토된 운영 결정을 사용한다.
 - 같은 서비스의 이력이 분기되거나 main과 자동 PR이 충돌하면 태그를 임의로 고르지 않는다. 제안을 인수/폐기하고 main·후속 빌드 기준을 정리한다. 일부 서비스만 배포하고 나머지를 성공으로 숨기는 부분 배포 정책은 도입하지 않았다.
 - 열린 PR 갱신은 main을 부모로 연결해 최신 설정을 보존한다. 종료 뒤에는 새 main 기반 브랜치를 사용해 이전 제안의 커밋 사슬을 이어가지 않는다.
-- 승인 게이트는 두 사람이 이슈에 `approve`를 적었다는 사실만 보장한다. 그 두 사람이 실제로 실행 로그를 읽었는지는 보장하지 않는다. 이슈 본문에 커밋·이미지·실행 링크를 모두 싣는 이유가 그것이고, 이슈가 닫힌 기록이 감사 자료다.
+- 승인 게이트는 요청자가 아닌 누군가가 이슈에 `approve`를 적었다는 사실만 보장한다. 그 사람이 실제로 실행 로그를 읽었는지는 보장하지 않는다. 이슈 본문에 커밋·이미지·실행 링크를 모두 싣는 이유가 그것이고, 이슈가 닫힌 기록이 감사 자료다.
 - 승인 대기 중에는 main의 다음 배포가 뒤에서 기다린다. 대기 시간(`APPROVAL_TIMEOUT_MINUTES`)을 늘릴수록 그 줄이 길어진다.
 - 최초 운영 실행에서 App 인증, ECR 조회, PR 생성·검사, 사람의 Merge 후 Argo CD 반영을 별도로 확인한다.
 

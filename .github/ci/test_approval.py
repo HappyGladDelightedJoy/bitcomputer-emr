@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -25,6 +26,10 @@ ENV = {
     'APPROVAL_POLL_SECONDS': '1',
     'ECR_NAMESPACE': 'emr',
 }
+
+# 실제 vars.DEPLOY_APPROVERS 에 설정된 값. 이 팀이 셋이라는 사실이 인원 요건을
+# 정했으므로(요청자를 빼면 둘) 여기 적어 두고 아래에서 그대로 확인한다.
+CONFIGURED_APPROVERS = 'kjbddo,honggaheun,sooon3651'
 
 
 class FakeClient:
@@ -62,11 +67,19 @@ class ApproverListTests(unittest.TestCase):
         with self.assertRaises(approval.ApprovalError):
             gate(FakeClient(), DEPLOY_APPROVERS='requester').approvers()
 
-    def test_one_other_person_is_not_enough_for_two_approvals(self):
-        # 요청자를 빼고 한 명만 남으면 승인 2건이 영원히 모이지 않는다.
-        # 이슈를 열기 전에 실패해야 한다.
-        with self.assertRaises(approval.ApprovalError):
-            gate(FakeClient(), DEPLOY_APPROVERS='requester, reviewer').approvers()
+    def test_one_other_person_is_enough(self):
+        # 요청자 + 다른 한 사람. bitcomputer-infra 와 같은 2인 규칙이다.
+        names, actor, others = gate(FakeClient(), DEPLOY_APPROVERS='requester, reviewer').approvers()
+        self.assertEqual((names, actor, others), (['requester', 'reviewer'], 'requester', ['reviewer']))
+
+    def test_the_configured_list_works_whoever_requests(self):
+        # 승인자가 셋이면 누가 올렸든 남은 둘 중 아무나 승인할 수 있어야 한다.
+        for actor in CONFIGURED_APPROVERS.split(','):
+            with self.subTest(actor=actor):
+                names, _, others = gate(FakeClient(), DEPLOY_APPROVERS=CONFIGURED_APPROVERS,
+                                        GITHUB_ACTOR=actor).approvers()
+                self.assertEqual(len(names), 3)
+                self.assertEqual(sorted(others), sorted(set(names) - {actor}))
 
     def test_empty_list_is_rejected(self):
         with self.assertRaises(approval.ApprovalError):
@@ -75,6 +88,10 @@ class ApproverListTests(unittest.TestCase):
     def test_invalid_login_is_rejected(self):
         with self.assertRaises(approval.ApprovalError):
             gate(FakeClient(), DEPLOY_APPROVERS='reviewer, second, not a login').approvers()
+
+    def test_the_gate_always_needs_someone_other_than_the_requester(self):
+        # 인원을 1 로 내렸다고 승인 없이 통과하는 경로가 생기면 안 된다.
+        self.assertGreaterEqual(approval.REQUIRED_APPROVALS, 1)
 
     def test_requester_is_dropped_from_the_deciding_set(self):
         names, actor, others = gate(FakeClient()).approvers()
@@ -115,49 +132,60 @@ class InputTests(unittest.TestCase):
 
 
 class DecisionTests(unittest.TestCase):
-    def test_two_other_people_release_the_deployment(self):
-        client = FakeClient([[comment('reviewer', 'approve'), comment('second', 'LGTM')]])
+    def test_one_other_person_releases_the_deployment(self):
+        client = FakeClient([[comment('reviewer', 'approve')]])
         self.assertEqual(gate(client, ticks=[0, 1]).run(), 0)
         self.assertEqual(client.state, 'closed')
-        self.assertIn('@reviewer, @second 가 승인했다', client.writes[-2][2]['body'])
+        self.assertIn('@reviewer 가 승인했다', client.writes[-2][2]['body'])
 
-    def test_one_approval_is_not_enough(self):
-        client = FakeClient([[comment('reviewer', 'approve')]])
+    def test_no_approval_never_releases_the_deployment(self):
+        # 승인자가 다른 말만 하는 동안에는 배포 PR 이 만들어지지 않는다.
+        client = FakeClient([[comment('reviewer', '확인 중'), comment('second', '나중에 본다')]])
         with self.assertRaises(approval.ApprovalError):
             gate(client, ticks=[0, 10 ** 6]).run()
         self.assertEqual(client.state, 'closed')
-        self.assertIn('모인 승인 1건', client.writes[-2][2]['body'])
+        self.assertIn('모인 승인 0건', client.writes[-2][2]['body'])
 
-    def test_the_same_person_cannot_approve_twice(self):
+    def test_the_same_person_counts_once(self):
+        # 중복 승인은 한 건이다. REQUIRED_APPROVALS 가 1 이라 통과 여부로는
+        # 드러나지 않으므로 센 결과를 직접 본다.
+        client = FakeClient([[comment('reviewer', 'approve'), comment('reviewer', 'LGTM')]])
+        decision = gate(client).decide(7, ['reviewer', 'second'], 'requester', 10 ** 6, 1)
+        self.assertEqual(decision, (True, ['reviewer']))
+
+    def test_duplicate_approvals_cannot_stand_in_for_another_person(self):
+        # 인원을 다시 올리더라도 혼자서 두 건을 만들 수는 없다.
         client = FakeClient([[comment('reviewer', 'approve'), comment('reviewer', 'approve')]])
-        with self.assertRaises(approval.ApprovalError):
-            gate(client, ticks=[0, 10 ** 6]).run()
-        self.assertIn('모인 승인 1건', client.writes[-2][2]['body'])
+        with patch.object(approval, 'REQUIRED_APPROVALS', 2):
+            decision = gate(client, ticks=[10 ** 6]).decide(7, ['reviewer', 'second'], 'requester', 3600, 1)
+        self.assertEqual(decision, (None, ['reviewer']))
 
     def test_self_approval_never_counts(self):
-        client = FakeClient([[comment('requester', 'approve'), comment('reviewer', 'approve')]])
+        # 요청자가 승인자 목록에 있어도 자기 배포는 풀지 못한다.
+        client = FakeClient([[comment('requester', 'approve')], [comment('requester', 'approve')]])
+        with self.assertRaises(approval.ApprovalError):
+            gate(client, ticks=[0, 10 ** 6]).run()
+        self.assertEqual(client.state, 'closed')
+        self.assertIn('모인 승인 0건', client.writes[-2][2]['body'])
+
+    def test_a_stranger_cannot_approve(self):
+        client = FakeClient([[comment('outsider', 'approve')], [comment('outsider', 'approve')]])
         with self.assertRaises(approval.ApprovalError):
             gate(client, ticks=[0, 10 ** 6]).run()
         self.assertEqual(client.state, 'closed')
 
-    def test_a_stranger_cannot_approve(self):
-        client = FakeClient([[comment('outsider', 'approve'), comment('reviewer', 'approve')]])
-        with self.assertRaises(approval.ApprovalError):
-            gate(client, ticks=[0, 10 ** 6]).run()
-
-    def test_one_denial_stops_the_deployment_at_once(self):
+    def test_a_denial_stops_the_deployment_at_once(self):
+        # 같은 묶음에 승인이 먼저 있어도 거부가 이긴다.
         client = FakeClient([[comment('reviewer', 'approve'), comment('second', 'deny')]])
         with self.assertRaises(approval.ApprovalError):
             gate(client, ticks=[0, 1]).run()
         self.assertIn('@second 가 거부했다', client.writes[-2][2]['body'])
         self.assertEqual(client.state, 'closed')
 
-    def test_approvals_accumulate_across_polls(self):
+    def test_an_approval_in_a_later_poll_releases_the_deployment(self):
         client = FakeClient([[comment('reviewer', '확인 중')],
-                             [comment('reviewer', '확인 중'), comment('reviewer', 'approve')],
-                             [comment('reviewer', '확인 중'), comment('reviewer', 'approve'),
-                              comment('second', 'APPROVE')]])
-        self.assertEqual(gate(client, ticks=[0, 1, 2, 3]).run(), 0)
+                             [comment('reviewer', '확인 중'), comment('second', 'APPROVE')]])
+        self.assertEqual(gate(client, ticks=[0, 1, 2]).run(), 0)
 
     def test_timeout_closes_the_issue_and_fails(self):
         client = FakeClient([[]])
@@ -167,7 +195,7 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(client.state, 'closed')
 
     def test_issue_states_what_is_deployed(self):
-        client = FakeClient([[comment('reviewer', 'approve'), comment('second', 'approve')]])
+        client = FakeClient([[comment('reviewer', 'approve')]])
         gate(client, ticks=[0, 1]).run()
         title = client.writes[0][2]['title']
         body = client.writes[0][2]['body']
