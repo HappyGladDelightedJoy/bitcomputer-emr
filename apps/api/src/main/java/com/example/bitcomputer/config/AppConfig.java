@@ -1,11 +1,11 @@
 package com.example.bitcomputer.config;
 
-import io.lettuce.core.ClientOptions;
 import io.lettuce.core.SocketOptions;
 import io.lettuce.core.SslVerifyMode;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.data.redis.LettuceClientConfigurationBuilderCustomizer;
+import org.springframework.boot.autoconfigure.data.redis.LettuceClientOptionsBuilderCustomizer;
 import org.springframework.boot.autoconfigure.data.redis.RedisProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.ssl.SslBundles;
@@ -37,8 +37,6 @@ public class AppConfig {
     public LettuceClientConfigurationBuilderCustomizer redisClientConfiguration(
             RedisProperties properties,
             ObjectProvider<SslBundles> sslBundles,
-            @Value("${spring.data.redis.timeout:2000}") Duration commandTimeout,
-            @Value("${spring.data.redis.connect-timeout:2000}") Duration connectTimeout,
             @Value("${emr.redis.ssl.verify-mode:FULL}") String verifyMode) throws KeyStoreException {
         Assert.isTrue("FULL".equals(verifyMode) || "CA".equals(verifyMode),
                 "emr.redis.ssl.verify-mode must be FULL or CA");
@@ -52,18 +50,24 @@ public class AppConfig {
                     "Redis CA verification requires a non-empty trust store");
         }
 
-        ClientOptions clientOptions = ClientOptions.builder()
-                .socketOptions(SocketOptions.builder().connectTimeout(connectTimeout).build())
-                .build();
-
+        Duration commandTimeout = properties.getTimeout() != null
+                ? properties.getTimeout() : Duration.ofSeconds(2);
         return builder -> {
-            // Redis 장애가 API 요청 스레드를 오래 점유하지 않도록 명령·연결 타임아웃을 제한한다.
-            builder.commandTimeout(commandTimeout).clientOptions(clientOptions);
+            // Redis 장애가 API 요청 스레드를 오래 점유하지 않도록 명령 타임아웃을 제한한다.
+            builder.commandTimeout(commandTimeout);
             if ("CA".equals(verifyMode)) {
                 // Memorystore 인증서의 CA 체인은 검증하고 호스트 이름 비교만 생략한다.
                 builder.useSsl().verifyPeer(SslVerifyMode.CA);
             }
         };
+    }
+
+    @Bean
+    public LettuceClientOptionsBuilderCustomizer redisSocketOptions(RedisProperties properties) {
+        Duration connectTimeout = properties.getConnectTimeout() != null
+                ? properties.getConnectTimeout() : Duration.ofSeconds(2);
+        return builder -> builder.socketOptions(
+                SocketOptions.builder().connectTimeout(connectTimeout).build());
     }
 
     @Bean
