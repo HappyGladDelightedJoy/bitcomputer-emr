@@ -1,39 +1,90 @@
 package com.example.bitcomputer.config;
 
+import com.example.bitcomputer.cache.CacheNames;
 import com.example.bitcomputer.model.DiagnoseDTO;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import org.springframework.boot.autoconfigure.cache.RedisCacheManagerBuilderCustomizer;
 import org.springframework.data.redis.cache.RedisCacheConfiguration;
+import org.springframework.data.redis.cache.RedisCacheManager;
+import org.springframework.data.redis.connection.RedisConnectionFactory;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * CacheManager 빈은 직접 만들지 않는다(Boot 자동구성 + spring.cache.type 이 고르게 둔다).
  * 대신 여기 RedisCacheConfiguration 값 객체가 그 자동구성의 cacheDefaults 로 들어가므로,
- * 이 객체 하나만 검증하면 diagnoses/diseases/depts 뿐 아니라 여기서 이름을 등록하지 않은
- * 캐시까지 전부 같은 TTL·프리픽스·직렬화기를 물려받는다는 걸 고정할 수 있다.
+ * 이 객체 하나만 검증하면 이름을 등록하지 않은 캐시까지 전부 같은 프리픽스·직렬화기를
+ * 물려받는다는 걸 고정할 수 있다. TTL 만은 캐시별로 갈리므로(기준 데이터 600초 / 환자·진료
+ * 120초) 커스터마이저가 실제로 빌더에 넣는 설정을 꺼내 따로 본다.
  */
 class CacheConfigTest {
 
     private final CacheConfig cacheConfig = new CacheConfig();
     private final RedisCacheConfiguration redisCacheConfiguration = cacheConfig.redisCacheConfiguration();
 
+    /** JWT 액세스 토큰 수명. 캐시 키와 로그아웃 블랙리스트 키가 같은 축출 풀(volatile-lru)을 쓴다. */
+    private static final Duration JWT_ACCESS_TOKEN_TTL = Duration.ofSeconds(28800);
+
     @Test
     void ttlIsShorterThanJwtAccessTokenLifetime() {
-        // 캐시 키와 로그아웃 블랙리스트 키가 같은 축출 풀(volatile-lru)을 쓴다.
-        // 액세스 토큰 수명(28800s)보다 짧아야 한다.
-        assertThat(redisCacheConfiguration.getTtl()).isLessThan(Duration.ofSeconds(28800));
+        assertThat(redisCacheConfiguration.getTtl()).isLessThan(JWT_ACCESS_TOKEN_TTL);
         assertThat(redisCacheConfiguration.getTtl()).isEqualTo(Duration.ofSeconds(600));
     }
 
     @Test
     void keyPrefixIsVersioned() {
+        // 키 형식(구분자)이 바뀌었으므로 v1 옛 키와 섞이면 안 된다 - 옛 키는 TTL 로 사라진다.
         String prefix = redisCacheConfiguration.getKeyPrefixFor("diagnoses");
-        assertThat(prefix).startsWith("emr:v1:");
+        assertThat(prefix).startsWith("emr:v2:");
         assertThat(prefix).contains("diagnoses");
+    }
+
+    @Test
+    void referenceCachesKeepTheSixHundredSecondTtl() {
+        for (String name : CacheNames.REFERENCE) {
+            assertThat(configurationFor(name))
+                    .as("기준 데이터 캐시 %s", name)
+                    .hasValueSatisfying(config ->
+                            assertThat(config.getTtl()).isEqualTo(Duration.ofSeconds(600)));
+        }
+    }
+
+    @Test
+    void phiCachesUseAMuchShorterTtl() {
+        // 환자·진료는 스테일 허용 범위가 기준 데이터보다 훨씬 좁다.
+        for (String name : CacheNames.PHI) {
+            assertThat(configurationFor(name))
+                    .as("환자·진료 캐시 %s", name)
+                    .hasValueSatisfying(config ->
+                            assertThat(config.getTtl()).isEqualTo(Duration.ofSeconds(120)));
+        }
+    }
+
+    @Test
+    void everyRegisteredCacheTtlIsShorterThanTheJwtAccessToken() {
+        for (String name : registeredCacheNames()) {
+            assertThat(configurationFor(name))
+                    .as(name)
+                    .hasValueSatisfying(config ->
+                            assertThat(config.getTtl()).isLessThan(JWT_ACCESS_TOKEN_TTL));
+        }
+    }
+
+    @Test
+    void everyCacheNameIsRegisteredExactlyOnce() {
+        // 이름을 한 묶음에만 넣었는지 본다 - 두 묶음에 걸치면 어느 TTL 이 이기는지가
+        // Map 구성 순서에 달리게 된다.
+        assertThat(CacheNames.REFERENCE).doesNotContainAnyElementsOf(CacheNames.PHI);
+        assertThat(registeredCacheNames())
+                .containsExactlyInAnyOrderElementsOf(
+                        java.util.stream.Stream.concat(CacheNames.REFERENCE.stream(), CacheNames.PHI.stream())
+                                .toList());
     }
 
     @Test
@@ -58,6 +109,23 @@ class CacheConfigTest {
         Object roundTripped = redisCacheConfiguration.getValueSerializationPair().read(serialized);
 
         assertThat(roundTripped).isInstanceOf(DiagnoseDTO.class);
+    }
+
+    private RedisCacheManager.RedisCacheManagerBuilder customizedBuilder() {
+        RedisCacheManagerBuilderCustomizer customizer =
+                cacheConfig.redisCacheManagerBuilderCustomizer(redisCacheConfiguration);
+        RedisCacheManager.RedisCacheManagerBuilder builder =
+                RedisCacheManager.builder(Mockito.mock(RedisConnectionFactory.class));
+        customizer.customize(builder);
+        return builder;
+    }
+
+    private Optional<RedisCacheConfiguration> configurationFor(String cacheName) {
+        return customizedBuilder().getCacheConfigurationFor(cacheName);
+    }
+
+    private java.util.Set<String> registeredCacheNames() {
+        return customizedBuilder().getConfiguredCaches();
     }
 
     private byte[] toBytes(ByteBuffer buffer) {

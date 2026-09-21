@@ -3,6 +3,8 @@ package com.example.bitcomputer.serviceImpl;
 import com.example.bitcomputer.Repository.HistoryDiseaseRepository;
 import com.example.bitcomputer.Repository.HistoryRepository;
 import com.example.bitcomputer.Repository.DiseaseRepository;
+import com.example.bitcomputer.cache.HistoryDiseaseCache;
+import com.example.bitcomputer.cache.PatientHistoryCache;
 import com.example.bitcomputer.entity.Disease;
 import com.example.bitcomputer.entity.History;
 import com.example.bitcomputer.entity.HistoryDisease;
@@ -28,14 +30,20 @@ public class HistoryDiseaseServiceImpl implements HistoryDiseaseService {
     private final HistoryDiseaseRepository historyDiseaseRepository;
     private final HistoryRepository historyRepository;
     private final DiseaseRepository diseaseRepository;
+    private final HistoryDiseaseCache historyDiseaseCache;
+    private final PatientHistoryCache patientHistoryCache;
 
     public HistoryDiseaseServiceImpl(
             HistoryDiseaseRepository historyDiseaseRepository,
             HistoryRepository historyRepository,
-            DiseaseRepository diseaseRepository) {
+            DiseaseRepository diseaseRepository,
+            HistoryDiseaseCache historyDiseaseCache,
+            PatientHistoryCache patientHistoryCache) {
         this.historyDiseaseRepository = historyDiseaseRepository;
         this.historyRepository = historyRepository;
         this.diseaseRepository = diseaseRepository;
+        this.historyDiseaseCache = historyDiseaseCache;
+        this.patientHistoryCache = patientHistoryCache;
     }
 
     @Override
@@ -84,6 +92,7 @@ public class HistoryDiseaseServiceImpl implements HistoryDiseaseService {
 
         List<HistoryDisease> saved = historyDiseaseRepository.saveAll(toSave);
         history.setSymptomDetail(formatDiseasesForHistory(saved));
+        evictAfterWrite(history);
 
         BusinessSpan.itemCount(saved.size());
         BusinessSpan.success();
@@ -129,6 +138,7 @@ public class HistoryDiseaseServiceImpl implements HistoryDiseaseService {
         HistoryDisease saved = historyDiseaseRepository.save(entity);
         List<HistoryDisease> currentDiseases = historyDiseaseRepository.findByHistoryId(historyId);
         history.setSymptomDetail(formatDiseasesForHistory(currentDiseases));
+        evictAfterWrite(history);
 
         BusinessSpan.success();
         return toDto(saved);
@@ -149,12 +159,27 @@ public class HistoryDiseaseServiceImpl implements HistoryDiseaseService {
             throw new org.springframework.security.access.AccessDeniedException("Forbidden");
         }
 
-        List<HistoryDiseaseDTO> result = historyDiseaseRepository.findByHistoryId(historyId)
-                .stream()
-                .map(this::toDto)
-                .collect(Collectors.toList());
+        // 소유자 검사와 거부 감사는 위에 그대로 남고, 여기서부터가 캐시 대상이다.
+        // 별도 빈을 거치지 않으면(= 이 클래스 메서드에 바로 @Cacheable 을 걸면) 적중 시
+        // 위의 검사와 AuditEvents.linkDenied 가 통째로 건너뛰어진다.
+        List<HistoryDiseaseDTO> result = historyDiseaseCache.findByHistoryId(historyId);
         BusinessSpan.success();
         return result;
+    }
+
+    /**
+     * 상병을 바꾸면 두 캐시가 스테일이 된다.
+     * <ol>
+     *   <li>그 진료 기록의 상병 목록.</li>
+     *   <li>그 <b>환자</b>의 진료 기록 목록 - 이 메서드들이 @Transactional 더티체킹으로
+     *       {@code history.symptomDetail} 을 바꾸므로 HistoryDTO 내용이 달라진다.</li>
+     * </ol>
+     * 둘 다 @CacheEvict 가 붙은 별도 빈을 거치므로, Redis 가 죽어도 CacheErrorHandler 가
+     * 예외를 삼키고 emr.cache.error 를 올린다 - 이미 커밋된 쓰기가 500 으로 나가지 않는다.
+     */
+    private void evictAfterWrite(History history) {
+        historyDiseaseCache.evict(history.getId());
+        patientHistoryCache.evict(history.getPatientId());
     }
 
     /**
@@ -166,14 +191,9 @@ public class HistoryDiseaseServiceImpl implements HistoryDiseaseService {
         BusinessSpan.failure(reasonCode);
     }
 
+    // 캐시에 들어가는 값과 쓰기 응답이 같은 모양이어야 하므로 매핑은 한 곳에만 둔다.
     private HistoryDiseaseDTO toDto(HistoryDisease entity) {
-        HistoryDiseaseDTO dto = new HistoryDiseaseDTO();
-        dto.setId(entity.getId());
-        dto.setHistoryId(entity.getHistoryId());
-        dto.setDegree(entity.getDegree());
-        dto.setCode(entity.getCode());
-        dto.setName(entity.getName());
-        return dto;
+        return HistoryDiseaseCache.toDto(entity);
     }
 
     private String formatDiseasesForHistory(List<HistoryDisease> diseases) {

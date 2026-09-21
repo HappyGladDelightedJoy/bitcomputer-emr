@@ -3,6 +3,8 @@ package com.example.bitcomputer.serviceImpl;
 import com.example.bitcomputer.Repository.HistoryDiagnoseRepository;
 import com.example.bitcomputer.Repository.HistoryRepository;
 import com.example.bitcomputer.Repository.DiagnoseRepository;
+import com.example.bitcomputer.cache.HistoryDiagnoseCache;
+import com.example.bitcomputer.cache.PatientHistoryCache;
 import com.example.bitcomputer.entity.Diagnose;
 import com.example.bitcomputer.entity.History;
 import com.example.bitcomputer.entity.HistoryDiagnose;
@@ -29,14 +31,20 @@ public class HistoryDiagnoseServiceImpl implements HistoryDiagnoseService {
     private final HistoryDiagnoseRepository historyDiagnoseRepository;
     private final HistoryRepository historyRepository;
     private final DiagnoseRepository diagnoseRepository;
+    private final HistoryDiagnoseCache historyDiagnoseCache;
+    private final PatientHistoryCache patientHistoryCache;
 
     public HistoryDiagnoseServiceImpl(
             HistoryDiagnoseRepository historyDiagnoseRepository,
             HistoryRepository historyRepository,
-            DiagnoseRepository diagnoseRepository) {
+            DiagnoseRepository diagnoseRepository,
+            HistoryDiagnoseCache historyDiagnoseCache,
+            PatientHistoryCache patientHistoryCache) {
         this.historyDiagnoseRepository = historyDiagnoseRepository;
         this.historyRepository = historyRepository;
         this.diagnoseRepository = diagnoseRepository;
+        this.historyDiagnoseCache = historyDiagnoseCache;
+        this.patientHistoryCache = patientHistoryCache;
     }
 
     @Override
@@ -85,6 +93,7 @@ public class HistoryDiagnoseServiceImpl implements HistoryDiagnoseService {
         List<HistoryDiagnose> saved = historyDiagnoseRepository.saveAll(toSave);
         history.setEntryDate(LocalDateTime.now());
         historyRepository.save(history);
+        evictAfterWrite(history);
         BusinessSpan.itemCount(saved.size());
         BusinessSpan.success();
         return saved.stream().map(this::toDto).collect(Collectors.toList());
@@ -131,6 +140,7 @@ public class HistoryDiagnoseServiceImpl implements HistoryDiagnoseService {
         HistoryDiagnose saved = historyDiagnoseRepository.save(entity);
         history.setEntryDate(LocalDateTime.now());
         historyRepository.save(history);
+        evictAfterWrite(history);
         BusinessSpan.success();
         return toDto(saved);
     }
@@ -150,12 +160,27 @@ public class HistoryDiagnoseServiceImpl implements HistoryDiagnoseService {
             throw new org.springframework.security.access.AccessDeniedException("Forbidden");
         }
 
-        List<HistoryDiagnoseDTO> result = historyDiagnoseRepository.findByHistoryId(historyId)
-                .stream()
-                .map(this::toDto)
-                .collect(Collectors.toList());
+        // 소유자 검사와 거부 감사는 위에 그대로 남고, 여기서부터가 캐시 대상이다.
+        // 별도 빈을 거치지 않으면(= 이 클래스 메서드에 바로 @Cacheable 을 걸면) 적중 시
+        // 위의 검사와 AuditEvents.linkDenied 가 통째로 건너뛰어진다.
+        List<HistoryDiagnoseDTO> result = historyDiagnoseCache.findByHistoryId(historyId);
         BusinessSpan.success();
         return result;
+    }
+
+    /**
+     * 처방을 바꾸면 두 캐시가 스테일이 된다.
+     * <ol>
+     *   <li>그 진료 기록의 처방 목록.</li>
+     *   <li>그 <b>환자</b>의 진료 기록 목록 - 이 메서드들이 {@code history.entryDate} 를
+     *       지금 시각으로 갱신하므로 HistoryDTO 내용(과 DB 정렬 순서)이 달라진다.</li>
+     * </ol>
+     * 둘 다 @CacheEvict 가 붙은 별도 빈을 거치므로, Redis 가 죽어도 CacheErrorHandler 가
+     * 예외를 삼키고 emr.cache.error 를 올린다 - 이미 커밋된 쓰기가 500 으로 나가지 않는다.
+     */
+    private void evictAfterWrite(History history) {
+        historyDiagnoseCache.evict(history.getId());
+        patientHistoryCache.evict(history.getPatientId());
     }
 
     /**
@@ -167,16 +192,9 @@ public class HistoryDiagnoseServiceImpl implements HistoryDiagnoseService {
         BusinessSpan.failure(reasonCode);
     }
 
+    // 캐시에 들어가는 값과 쓰기 응답이 같은 모양이어야 하므로 매핑은 한 곳에만 둔다.
     private HistoryDiagnoseDTO toDto(HistoryDiagnose entity) {
-        HistoryDiagnoseDTO dto = new HistoryDiagnoseDTO();
-        dto.setId(entity.getId());
-        dto.setHistoryId(entity.getHistoryId());
-        dto.setCode(entity.getCode());
-        dto.setName(entity.getName());
-        dto.setDose(entity.getDose());
-        dto.setTime(entity.getTime());
-        dto.setDays(entity.getDays());
-        return dto;
+        return HistoryDiagnoseCache.toDto(entity);
     }
 }
 

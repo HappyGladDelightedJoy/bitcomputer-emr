@@ -2,6 +2,7 @@ package com.example.bitcomputer.serviceImpl;
 
 import com.example.bitcomputer.Repository.HistoryRepository;
 import com.example.bitcomputer.Repository.PatientRepository;
+import com.example.bitcomputer.cache.PatientHistoryCache;
 import com.example.bitcomputer.entity.History;
 import com.example.bitcomputer.entity.Patient;
 import com.example.bitcomputer.model.HistoryDTO;
@@ -16,7 +17,6 @@ import org.mockito.MockitoAnnotations;
 
 import jakarta.persistence.EntityNotFoundException;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.Optional;
 
@@ -30,6 +30,9 @@ class HistoryServiceImplTest {
     HistoryRepository historyRepository;
     @Mock
     PatientRepository patientRepository;
+    // 진료 기록 목록 캐시. 조회는 이 빈을 타고, 쓰기는 이 빈으로 evict 한다.
+    @Mock
+    PatientHistoryCache patientHistoryCache;
 
     @InjectMocks
     HistoryServiceImpl historyService;
@@ -139,8 +142,8 @@ class HistoryServiceImplTest {
         void success() {
             Patient p = new Patient(); p.setId(2); p.setName("홍"); p.setBirth(LocalDate.now()); p.setGender("M");
             when(patientRepository.findById(eq(2))).thenReturn(Optional.of(p));
-            when(historyRepository.searchHistories(eq(2), any(LocalDateTime.class), any(LocalDateTime.class)))
-                    .thenReturn(Collections.emptyList());
+            // 기간은 캐시 키에 들어가지 않는다 - 서비스는 환자별 전체 목록을 받아 앱에서 거른다.
+            when(patientHistoryCache.findAllByPatientId(eq(2))).thenReturn(Collections.emptyList());
             var res = historyService.searchHistory(2, LocalDate.now(), LocalDate.now());
             assertThat(res).containsKeys("patientId", "histories");
         }

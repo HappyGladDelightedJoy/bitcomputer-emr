@@ -9,6 +9,9 @@ import com.example.bitcomputer.Repository.HistoryDiseaseRepository;
 import com.example.bitcomputer.Repository.HistoryRepository;
 import com.example.bitcomputer.Repository.ValidationJobRepository;
 import com.example.bitcomputer.Repository.ValidationResultRepository;
+import com.example.bitcomputer.cache.HistoryDiagnoseCache;
+import com.example.bitcomputer.cache.HistoryDiseaseCache;
+import com.example.bitcomputer.cache.PatientHistoryCache;
 import com.example.bitcomputer.entity.CertificateJob;
 import com.example.bitcomputer.entity.CertificateJobStatus;
 import com.example.bitcomputer.entity.History;
@@ -79,7 +82,8 @@ class LinkValidationAuditTest {
         HistoryRepository historyRepository = mock(HistoryRepository.class);
         when(historyRepository.findById(11)).thenReturn(Optional.of(history(11, 7)));
         HistoryDiagnoseServiceImpl service = new HistoryDiagnoseServiceImpl(
-                mock(HistoryDiagnoseRepository.class), historyRepository, mock(DiagnoseRepository.class));
+                mock(HistoryDiagnoseRepository.class), historyRepository, mock(DiagnoseRepository.class),
+                mock(HistoryDiagnoseCache.class), mock(PatientHistoryCache.class));
 
         assertThatThrownBy(() -> service.setDiagnosesForHistory(8, 11, List.of()))
                 .isInstanceOf(AccessDeniedException.class)
@@ -94,7 +98,8 @@ class LinkValidationAuditTest {
         HistoryRepository historyRepository = mock(HistoryRepository.class);
         when(historyRepository.findById(404)).thenReturn(Optional.empty());
         HistoryDiagnoseServiceImpl service = new HistoryDiagnoseServiceImpl(
-                mock(HistoryDiagnoseRepository.class), historyRepository, mock(DiagnoseRepository.class));
+                mock(HistoryDiagnoseRepository.class), historyRepository, mock(DiagnoseRepository.class),
+                mock(HistoryDiagnoseCache.class), mock(PatientHistoryCache.class));
 
         assertThatThrownBy(() -> service.setDiagnosesForHistory(7, 404, List.of()))
                 .isInstanceOf(EntityNotFoundException.class);
@@ -107,7 +112,8 @@ class LinkValidationAuditTest {
         HistoryRepository historyRepository = mock(HistoryRepository.class);
         when(historyRepository.findById(11)).thenReturn(Optional.of(history(11, 7)));
         HistoryDiseaseServiceImpl service = new HistoryDiseaseServiceImpl(
-                mock(HistoryDiseaseRepository.class), historyRepository, mock(DiseaseRepository.class));
+                mock(HistoryDiseaseRepository.class), historyRepository, mock(DiseaseRepository.class),
+                mock(HistoryDiseaseCache.class), mock(PatientHistoryCache.class));
 
         assertThatThrownBy(() -> service.getDiseasesForHistory(8, 11))
                 .isInstanceOf(AccessDeniedException.class);
