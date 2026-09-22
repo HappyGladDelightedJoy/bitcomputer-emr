@@ -2,7 +2,7 @@ name: GCP DR artifacts
 
 on:
   pull_request:
-    paths: ['.github/gcp/**', '.github/workflows/gcp-artifacts.yml']
+    paths: ['.github/gcp/**', '.github/workflows/gcp-artifacts.yml', 'apps/web/.dockerignore']
   workflow_dispatch:
     inputs:
       publish:
@@ -52,6 +52,15 @@ jobs:
           yarn install --immutable
           yarn lint
           yarn test
+      - name: 웹 테스트 산출물 정리·빌드 전 디스크 확인
+        run: |
+          set -euo pipefail
+          df -h / /tmp
+          du -sh apps/web/node_modules apps/web/.next apps/web/coverage 2>/dev/null || true
+          # Docker가 의존성을 다시 설치하므로 호스트의 테스트 산출물은 더 이상 필요 없습니다.
+          rm -rf -- apps/web/node_modules apps/web/.next apps/web/coverage
+          df -h / /tmp
+          docker system df
       - name: 일회용 테스트 환경값
         run: |
           set -euo pipefail
@@ -65,6 +74,18 @@ jobs:
           curl -fsS http://localhost:3001/healthz
           services=$(docker compose -f infra/docker-compose.dr.yml -f .github/gcp/compose.ci.yml --env-file "$RUNNER_TEMP/dr.env" -p gcp-dr-ci ps --format '{{.Service}}' | sort | tr '\n' ' ')
           test "$services" = 'frontend mysql redis spring-boot '
+      - name: Trivy 공간 확보 — 테스트 스택·빌드 캐시 정리
+        id: scan-space
+        run: |
+          set -euo pipefail
+          df -h / /tmp
+          docker system df
+          docker compose -f infra/docker-compose.dr.yml -f .github/gcp/compose.ci.yml --env-file "$RUNNER_TEMP/dr.env" -p gcp-dr-ci down -v
+          # 완성된 앱 이미지는 보존하고 중간 빌드 캐시만 제거합니다.
+          docker builder prune --all --force
+          docker image inspect --format '{{.Id}} {{.Size}}' bitcomputer-frontend:local bitcomputer-spring-boot:local
+          df -h / /tmp
+          docker system df
       - name: frontend 취약점 게이트
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -83,10 +104,13 @@ jobs:
           exit-code: '1'
       - name: 검사한 이미지 보관
         run: |
+          set -euo pipefail
+          df -h / /tmp
           mkdir -p "$RUNNER_TEMP/dr-images"
           docker save bitcomputer-frontend:local bitcomputer-spring-boot:local | gzip > "$RUNNER_TEMP/dr-images/images.tar.gz"
           cd "$RUNNER_TEMP/dr-images"
           sha256sum images.tar.gz > SHA256SUMS
+          df -h / /tmp
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gcp-dr-images
@@ -114,9 +138,14 @@ jobs:
           path: ${{ runner.temp }}/dr-images
       - name: 빌드 산출물 무결성 확인
         run: |
+          set -euo pipefail
+          df -h / /tmp
           cd "$RUNNER_TEMP/dr-images"
           sha256sum -c SHA256SUMS
           docker load -i images.tar.gz
+          rm -- images.tar.gz
+          df -h / /tmp
+          docker system df
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
