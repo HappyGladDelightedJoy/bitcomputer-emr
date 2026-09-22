@@ -10,7 +10,7 @@
 *.pth
 
 # image data
-*.jpg
+services/xray-rag/archive/
 
 # node
 node_modules/
