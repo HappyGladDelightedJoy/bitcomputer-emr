@@ -1,0 +1,9 @@
+# 의존성과 빌드 산출물은 Docker 안에서 생성합니다.
+node_modules
+.next
+coverage
+*.tsbuildinfo
+.yarn/cache
+.yarn/unplugged
+.yarn/install-state.gz
+.yarn/build-state.yml
