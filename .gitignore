@@ -9,6 +9,9 @@
 *.pt
 *.pth
 
+# image data
+*.jpg
+
 # node
 node_modules/
 .next/
