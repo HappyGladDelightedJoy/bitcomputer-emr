@@ -712,17 +712,84 @@ jobs:
           [ "$fail" = "0" ] || exit 1
           echo "ci-gate PASS"
 
-  gitops-pr:
-    name: GitOps 배포 PR 생성·갱신
-    # Settings의 이 environment에는 main 브랜치만 허용하고 App key를 보관한다.
-    environment: gitops-prod
+  # 빌드 뒤·배포 앞의 2인 규칙: 커밋을 올린 사람과 승인하는 사람, 둘이 본다.
+  # 요청자는 자기 배포를 승인할 수 없으므로 vars.DEPLOY_APPROVERS 의 다른 한
+  # 사람이 approve 댓글을 달아야 한다. bitcomputer-infra 의 apply 와 같은 규칙이다.
+  #
+  # 이미지는 이 잡과 무관하게 빌드·스캔·게시까지 끝난다(build-push). 사람이 멈춰
+  # 세우는 지점은 **배포 PR 을 만들기 직전** 한 곳이다 - 승인을 기다리느라 스캔
+  # 결과를 못 보는 일이 없고, 승인이 없으면 gitops-pr 이 돌지 않아 클러스터로 가는
+  # 제안 자체가 만들어지지 않는다. 이미 게시된 이미지는 아무도 당기지 않으므로
+  # 그대로 둔다.
+  #
+  # GitHub Environment 의 required reviewers 가 정석이지만 비공개 저장소에서
+  # deployment protection rule 은 유료 플랜을 요구한다. bitcomputer-infra 가 같은
+  # 이유로 이슈 댓글 게이트를 쓰고 있어 그 scripts/approval.py 를
+  # .github/ci/approval.py 로 복사해 왔다. 승인·거부 키워드도 그쪽과 같게 둔다.
+  #
+  # **이 잡에는 클라우드 자격증명을 주지 않는다.** 승인자는 이슈에 링크된 이 실행의
+  # 빌드·스캔 로그를 읽고 판단한다. id-token 도, gitops-prod environment 도 없다.
+  deploy-approval:
+    name: 배포 승인 대기
     needs: [changes, build-push, ci-gate]
+    # 아래 gitops-pr 과 같은 조건이다. 한쪽만 돌아 게이트가 비어 있는 상태가
+    # 없도록 두 목록을 함께 고친다. 설정이 없는 환경(포크, AWS_CI_ROLE_ARN
+    # 미설정)에서는 배포 PR 자체가 만들어지지 않으므로 승인도 요청하지 않는다.
     if: >-
       always()
       && github.event_name == 'push'
       && github.ref == 'refs/heads/main'
       && needs.ci-gate.result == 'success'
       && needs.build-push.result == 'success'
+      && needs.changes.outputs.services != '[]'
+      && vars.AWS_CI_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    # APPROVAL_TIMEOUT_MINUTES(기본 60분)보다 길게 잡는다. 스크립트가 먼저 시간
+    # 초과로 끝나면서 이슈를 닫고 이유를 남긴다. 무한정 기다리는 잡은 없다.
+    timeout-minutes: 70
+    permissions:
+      contents: read
+      issues: write
+    # 승인 대기 중에 다른 배포 승인이 겹치지 않게 한다. 어느 이슈가 어느 실행의
+    # 것인지 헷갈리면 승인자가 엉뚱한 실행을 풀어 준다.
+    concurrency:
+      group: emr-prod-deploy-approval
+      cancel-in-progress: false
+      queue: max
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      DEPLOY_APPROVERS: ${{ vars.DEPLOY_APPROVERS }}
+      APPROVAL_TIMEOUT_MINUTES: ${{ vars.APPROVAL_TIMEOUT_MINUTES }}
+      # 승인자가 이슈만 보고 무엇을 배포하는지 알도록 새로 구운 서비스를 넘긴다.
+      APPROVAL_SERVICES: ${{ needs.changes.outputs.services }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: '3.11'
+      # 승인자 목록이나 입력이 틀렸으면 이슈를 열기 전에 실패한다. 아무도 승인할
+      # 수 없는 이슈를 만들어 놓고 한 시간을 기다리지 않는다.
+      - name: 승인자 목록과 입력 검증 (이슈 생성 전)
+        run: python .github/ci/approval.py --check-only
+      - name: 요청자가 아닌 다른 한 사람의 배포 승인 대기
+        run: python .github/ci/approval.py
+
+  gitops-pr:
+    name: GitOps 배포 PR 생성·갱신
+    # Settings의 이 environment에는 main 브랜치만 허용하고 App key를 보관한다.
+    environment: gitops-prod
+    needs: [changes, build-push, ci-gate, deploy-approval]
+    # deploy-approval 은 이 잡과 같은 조건에서만 돈다. 그래서 'success' 하나만
+    # 인정한다 - skipped·failure·cancelled 는 모두 배포하지 않는다는 뜻이다.
+    if: >-
+      always()
+      && github.event_name == 'push'
+      && github.ref == 'refs/heads/main'
+      && needs.ci-gate.result == 'success'
+      && needs.build-push.result == 'success'
+      && needs.deploy-approval.result == 'success'
       && needs.changes.outputs.services != '[]'
       && vars.AWS_CI_ROLE_ARN != ''
     runs-on: ubuntu-latest

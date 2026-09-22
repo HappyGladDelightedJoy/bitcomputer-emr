@@ -561,7 +561,8 @@ class WorkflowBoundaryTests(unittest.TestCase):
 
     def test_multiple_pending_main_runs_and_promotions_are_preserved(self):
         # cancel-in-progress:false alone still replaces a previous pending run.
-        for concurrency in (self.workflow['concurrency'], self.jobs['gitops-pr']['concurrency']):
+        for concurrency in (self.workflow['concurrency'], self.jobs['gitops-pr']['concurrency'],
+                            self.jobs['deploy-approval']['concurrency']):
             with self.subTest(group=concurrency['group']):
                 self.assertEqual(concurrency.get('queue'), 'max')
                 self.assertIs(concurrency.get('cancel-in-progress', False), False)
@@ -569,12 +570,18 @@ class WorkflowBoundaryTests(unittest.TestCase):
     def test_promotion_runs_only_after_main_publication_and_all_checks(self):
         context = {'github.event_name': 'push', 'github.ref': 'refs/heads/main',
                    'needs.ci-gate.result': 'success', 'needs.build-push.result': 'success',
+                   'needs.deploy-approval.result': 'success',
                    'needs.changes.outputs.services': '["frontend"]', 'vars.AWS_CI_ROLE_ARN': 'configured'}
         cases = [(context, True)]
         for key, value in [('github.event_name', 'pull_request'), ('github.event_name', 'workflow_dispatch'),
                            ('github.ref', 'refs/heads/feature'), ('needs.ci-gate.result', 'failure'),
                            ('needs.ci-gate.result', 'cancelled'), ('needs.build-push.result', 'skipped'),
                            ('needs.build-push.result', 'failure'), ('needs.changes.outputs.services', '[]'),
+                           # 2인 승인이 없으면 배포 PR 도 없다. 건너뛴 게이트가
+                           # 승인을 대신하지 않는다.
+                           ('needs.deploy-approval.result', 'skipped'),
+                           ('needs.deploy-approval.result', 'failure'),
+                           ('needs.deploy-approval.result', 'cancelled'),
                            ('vars.AWS_CI_ROLE_ARN', '')]:
             cases.append((dict(context, **{key: value}), False))
         expression = self.jobs['gitops-pr']['if']
