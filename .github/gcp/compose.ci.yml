@@ -1,0 +1,13 @@
+services:
+  spring-boot:
+    build:
+      labels:
+        org.opencontainers.image.revision: ${GITHUB_SHA:?full commit required}
+        org.opencontainers.image.source: https://github.com/${GITHUB_REPOSITORY:?repository required}
+    healthcheck:
+      test: [CMD-SHELL, 'curl -fsS http://localhost:8080/actuator/health || exit 1']
+  frontend:
+    build:
+      labels:
+        org.opencontainers.image.revision: ${GITHUB_SHA:?full commit required}
+        org.opencontainers.image.source: https://github.com/${GITHUB_REPOSITORY:?repository required}

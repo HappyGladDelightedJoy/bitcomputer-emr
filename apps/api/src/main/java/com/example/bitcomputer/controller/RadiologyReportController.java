@@ -38,6 +38,8 @@ public class RadiologyReportController {
     @PostMapping("/report")
     public ResponseEntity<RadiologyAnalysisResponseDTO> processRadiologyReport(
             @RequestBody RadiologyReportRequestDTO request) {
+        aiFeatures.requireEnabled();
+
         try {
             RadiologyAnalysisResponseDTO response = radiologyReportService.processRadiologyReport(request);
             return ResponseEntity.ok(response);
