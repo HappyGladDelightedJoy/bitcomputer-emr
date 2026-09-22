@@ -31,7 +31,7 @@ export default function LoginPage() {
   return (
     <div className={styles.shell}>
       <div className={styles.container}>
-        <h1 className={styles.title}>로그인</h1>
+        <h1 className={styles.title}>BitComputer 로그인</h1>
         <Panel>
           <form onSubmit={handleSubmit} className={styles.form}>
             <Field label="사용자 ID" htmlFor="login-username" required>
