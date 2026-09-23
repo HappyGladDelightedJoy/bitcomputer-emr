@@ -265,7 +265,7 @@ class GitHub:
     def pulls(self, state):
         found = []
         for page in range(1, 101):
-            query = urllib.parse.urlencode(dict(state=state, base='main', sort='created', direction='desc',
+            query = urllib.parse.urlencode(dict(state=state, base='release', sort='created', direction='desc',
                                                 per_page=100, page=page))
             items = self.request('GET', 'pulls?' + query)
             found.extend(pr for pr in items if managed_branch(pr.get('head', {}).get('ref'))
@@ -287,7 +287,7 @@ class GitHub:
         return sources[0], proposals[0]
 
     def snapshot(self):
-        base_sha = self.ref('main')
+        base_sha = self.ref('release')
         ensure(base_sha, 'GitOps main을 읽을 수 없습니다.')
         base_commit = self.request('GET', f'git/commits/{base_sha}')
         opened = [pr for pr in self.pulls('open') if not self.decisions.retired(pr)]
@@ -348,7 +348,7 @@ class GitHub:
         write_branch = state.get('write_branch', BRANCH)
         write_head = state.get('write_head_sha', state['head_sha'])
         # 최신 설정/사람의 결정을 확인한 뒤에만 branch ref를 갱신한다.
-        ensure(self.ref('main') == state['base_sha'] and self.ref(source_branch) == state['head_sha']
+        ensure(self.ref('release') == state['base_sha'] and self.ref(source_branch) == state['head_sha']
                and self.ref(write_branch) == write_head,
                'GitOps main 또는 배포 브랜치가 변경되었습니다. 실패한 잡을 재실행하세요.')
         pr = state['pr'] if state['pr'] and state['pr']['state'] == 'open' else None
@@ -385,7 +385,7 @@ class GitHub:
         if self.check_policy:
             self.check_policy()
         return self.request('POST', 'pulls', dict(
-            title='chore(prod): EMR 이미지 배포 버전 갱신', head=write_branch, base='main', body=body))['html_url']
+            title='chore(prod): EMR 이미지 배포 버전 갱신', head=write_branch, base='release', body=body))['html_url']
 
 
 def promote(records, source_sha, run_id, api, history, digest_lookup=ecr_digest, dry_run=False):
@@ -415,7 +415,7 @@ def main():
     args = parser.parse_args()
     ensure(os.environ.get('GITHUB_REPOSITORY') == APP_REPO
            and os.environ.get('GITHUB_EVENT_NAME') == 'push'
-           and os.environ.get('GITHUB_REF') == 'refs/heads/main', 'EMR main push에서만 게시/배포 기록을 처리합니다.')
+           and os.environ.get('GITHUB_REF') == 'refs/heads/release', 'EMR release push에서만 게시/배포 기록을 처리합니다.')
     source_sha, run_id = os.environ['GITHUB_SHA'], os.environ['GITHUB_RUN_ID']
     registry = os.environ['ECR_REGISTRY']
     if args.operation == 'record':

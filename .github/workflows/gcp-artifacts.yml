@@ -122,7 +122,7 @@ jobs:
 
   publish:
     needs: verify
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release' && inputs.publish
     runs-on: ubuntu-latest
     environment: gcp-dr
     permissions:
@@ -175,7 +175,7 @@ jobs:
   gitops-pr:
     name: GCP DR GitOps 이미지 PR 제안
     needs: publish
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish && needs.publish.result == 'success'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release' && inputs.publish && needs.publish.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: gcp-dr

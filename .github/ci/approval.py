@@ -193,7 +193,7 @@ class Gate:
         poll = self.seconds('APPROVAL_POLL_SECONDS', 15)
         sha = self.setting('GITHUB_SHA')
         issue = self.client.request('POST', 'issues', {
-            'title': f'배포 승인: main {sha[:7]} (실행 {self.setting("GITHUB_RUN_ID")})',
+            'title': f'배포 승인: {self.setting("GITHUB_REF_NAME", "release")} {sha[:7]} (실행 {self.setting("GITHUB_RUN_ID")})',
             'body': self.body(others, services),
         })
         number = issue.get('number')

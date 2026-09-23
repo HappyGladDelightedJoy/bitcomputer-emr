@@ -89,7 +89,7 @@ class DecisionTests(unittest.TestCase):
         calls = []
         def read(method, path):
             calls.append((method, path))
-            if path == 'git/ref/heads/main':
+            if path == 'git/ref/heads/release':
                 return {'object': {'sha': 'f' * 40}}
             self.assertEqual(path, 'contents/' + DECISIONS_PATH + '?ref=' + 'f' * 40)
             return dict(type='file', encoding='base64', sha='e' * 40,

@@ -24,7 +24,7 @@ jobs:
   recover:
     name: 실패한 GitOps 제안 재처리
     if: >-
-      github.ref == 'refs/heads/main'
+      github.ref == 'refs/heads/release'
       && (github.event_name == 'workflow_dispatch'
           || (github.event.workflow_run.event == 'push'
               && github.event.workflow_run.head_repository.full_name == github.repository

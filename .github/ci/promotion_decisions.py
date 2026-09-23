@@ -77,7 +77,7 @@ class Decisions:
             return True
         replacement = api.run(item['replacement_run_id'])
         ensure(replacement['head_sha'] == item['replacement_sha'] and replacement.get('event') == 'push'
-               and replacement.get('head_branch') == 'main' and replacement.get('path') == '.github/workflows/ci.yml'
+               and replacement.get('head_branch') == 'release' and replacement.get('path') == '.github/workflows/ci.yml'
                and (replacement.get('repository') or {}).get('full_name') == APP_REPO
                and (replacement.get('head_repository') or {}).get('full_name') == APP_REPO,
                '대체 실행의 저장소/브랜치/원본 SHA가 다릅니다.')
@@ -116,9 +116,9 @@ def parse_decisions(text, revision=None):
 
 
 def load_decisions(request):
-    main_sha = request('GET', 'git/ref/heads/main')['object']['sha']
-    ensure(valid_sha(main_sha), '신뢰할 main 커밋을 확인할 수 없습니다.')
-    content = request('GET', f'contents/{DECISIONS_PATH}?ref={main_sha}')
+    release_sha = request('GET', 'git/ref/heads/release')['object']['sha']
+    ensure(valid_sha(release_sha), '신뢰할 release 커밋을 확인할 수 없습니다.')
+    content = request('GET', f'contents/{DECISIONS_PATH}?ref={release_sha}')
     ensure(content.get('type') == 'file' and content.get('encoding') == 'base64' and valid_sha(content.get('sha')),
            'main의 운영 결정 파일을 읽을 수 없습니다.')
     return parse_decisions(base64.b64decode(content['content']), content['sha'])

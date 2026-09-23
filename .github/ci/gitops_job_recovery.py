@@ -16,7 +16,7 @@ from promotion_decisions import Decisions, load_decisions
 
 PROFILES = {
     APP_REPO: {
-        'path': '.github/workflows/ci.yml', 'event': 'push', 'branch': 'main',
+        'path': '.github/workflows/ci.yml', 'event': 'push', 'branch': 'release',
         'job': GITOPS_PR_JOB_NAME, 'gate': 'ci-gate'},
 }
 RETRYABLE = {'failure', 'timed_out'}
@@ -229,7 +229,7 @@ def main():
     event_name = os.environ.get('GITHUB_EVENT_NAME')
     if args.operation == 'status':
         ensure(repo == 'HappyGladDelightedJoy/bitcomputer-emr' and event_name == 'push'
-               and os.environ.get('GITHUB_REF') == 'refs/heads/main', 'EMR main push에서만 선행 제안을 확인합니다.')
+               and os.environ.get('GITHUB_REF') == 'refs/heads/release', 'EMR release push에서만 선행 제안을 확인합니다.')
         api = Actions(repo, os.environ.get('GITHUB_TOKEN', ''))
         api.read_decisions()
         allowed = not api.decisions.stopped(int(os.environ['GITHUB_RUN_ID']), os.environ['GITHUB_SHA'])
@@ -238,7 +238,7 @@ def main():
         print('실행 계속' if allowed else '운영 결정으로 종료한 실행: 제안 생략')
         return
     ensure(repo in PROFILES and event_name in ('workflow_run', 'workflow_dispatch')
-           and os.environ.get('GITHUB_REF') == 'refs/heads/main', '기본 브랜치의 완료/수동 이벤트에서만 재처리합니다.')
+           and os.environ.get('GITHUB_REF') == 'refs/heads/release', '기본 브랜치의 완료/수동 이벤트에서만 재처리합니다.')
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
     ensure((event.get('repository') or {}).get('full_name') == repo, '다른 저장소의 이벤트입니다.')
     if event_name == 'workflow_dispatch':

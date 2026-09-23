@@ -19,7 +19,7 @@ except ModuleNotFoundError:
 A, B, C, D = (letter * 40 for letter in 'abcd')
 P1, P2 = '1' * 32, '2' * 32
 DIGEST = 'sha256:' + '1' * 64
-REGISTRY = '987622176301.dkr.ecr.ap-northeast-2.amazonaws.com'
+REGISTRY = '642323425230.dkr.ecr.ap-northeast-2.amazonaws.com'
 BASE = '''# 운영 환경 주석을 보존한다.
 config:
   MYSQL_HOST: "original-db"
@@ -249,7 +249,7 @@ class GitHubWriteTests(unittest.TestCase):
         self.state = snapshot()
         self.plan = promotion.plan_update(self.state, {'frontend': receipt()}, B, LinearHistory())
         self.body = promotion.pr_body(self.plan, {'frontend': DIGEST}, '42')
-        self.refs = {'main': self.state['base_sha']}
+        self.refs = {'release': self.state['base_sha']}
         self.pulls = []
         self.trees = []
         self.commits = []
@@ -291,7 +291,7 @@ class GitHubWriteTests(unittest.TestCase):
             self.refs[name] = data['sha']
             return {'object': {'sha': data['sha']}}
         if method == 'POST' and path == 'pulls':
-            self.assertEqual(data['base'], 'main')
+            self.assertEqual(data['base'], 'release')
             self.assertTrue(promotion.managed_branch(data['head']))
             pr = dict(number=8, state='open', merged_at=None, body=data['body'], html_url='https://example.test/8',
                       head={'ref': data['head'], 'repo': {'full_name': promotion.GITOPS_REPO}})
@@ -313,7 +313,7 @@ class GitHubWriteTests(unittest.TestCase):
 
     def test_new_release_writes_only_values_and_opens_a_manual_merge_pr(self):
         self.assertEqual(self.api.publish(self.state, self.plan, self.body), 'https://example.test/8')
-        self.assertEqual(self.refs['main'], '1' * 40)
+        self.assertEqual(self.refs['release'], '1' * 40)
         self.assertEqual(self.trees[0]['base_tree'], '2' * 40)
         self.assertEqual([item['path'] for item in self.trees[0]['tree']], ['envs/prod/values.yaml'])
         self.assertEqual(self.trees[0]['tree'][0]['content'], self.plan['values'])
@@ -332,14 +332,14 @@ class GitHubWriteTests(unittest.TestCase):
         plan = promotion.plan_update(self.state, {'spring-boot': receipt('spring-boot', C)}, C, LinearHistory())
         body = promotion.pr_body(plan, {name: DIGEST for name in plan['changed']}, '43', self.body)
         self.api.publish(self.state, plan, body)
-        self.assertEqual(self.refs['main'], '1' * 40)
+        self.assertEqual(self.refs['release'], '1' * 40)
         self.assertEqual(len(self.pulls), 1)
         self.assertIn('3' * 40, self.commits[0]['parents'])
         self.assertIn('1' * 40, self.commits[0]['parents'])
         self.assertIn('EMR-Source: ' + C, self.commits[0]['message'])
 
     def test_changed_main_is_detected_before_any_write(self):
-        self.refs['main'] = '9' * 40
+        self.refs['release'] = '9' * 40
         with self.assertRaisesRegex(ValueError, '변경'):
             self.api.publish(self.state, self.plan, self.body)
         self.assertEqual(self.write_paths, [])
@@ -389,7 +389,7 @@ class SnapshotTests(unittest.TestCase):
                        body=promotion.BODY_START + f'\n<!-- EMR-Proposal: {pr_proposal} -->\n<!-- EMR-Source: {B} -->\n'
                             + promotion.BODY_END, html_url='https://example.test/7')
         self.responses = {
-            'git/ref/heads/main': {'object': {'sha': '1' * 40}},
+            'git/ref/heads/release': {'object': {'sha': '1' * 40}},
             'git/ref/heads/' + promotion.BRANCH: {'object': {'sha': branch}} if branch else None,
             'git/commits/' + '1' * 40: {'tree': {'sha': '2' * 40}},
             'git/commits/' + '3' * 40: {'message': promotion.MARKER + '\nEMR-Source: ' + B + '\nEMR-Proposal: ' + P1},
@@ -528,7 +528,7 @@ class EndToEndPromotionTests(unittest.TestCase):
 
     def test_pr_and_dispatch_entrypoints_reject_before_recording_or_authentication(self):
         script = Path(__file__).with_name('gitops_promote.py')
-        for event, ref in [('pull_request', 'refs/pull/1/merge'), ('workflow_dispatch', 'refs/heads/main'),
+        for event, ref in [('pull_request', 'refs/pull/1/merge'), ('workflow_dispatch', 'refs/heads/release'),
                            ('push', 'refs/heads/feature')]:
             with self.subTest(event=event, ref=ref), tempfile.TemporaryDirectory() as directory:
                 env = dict(os.environ, GITHUB_REPOSITORY=promotion.APP_REPO, GITHUB_EVENT_NAME=event, GITHUB_REF=ref)
@@ -541,7 +541,7 @@ class EndToEndPromotionTests(unittest.TestCase):
         script = Path(__file__).with_name('gitops_promote.py')
         with tempfile.TemporaryDirectory() as directory:
             env = dict(os.environ, GITHUB_REPOSITORY=promotion.APP_REPO, GITHUB_EVENT_NAME='push',
-                       GITHUB_REF='refs/heads/main', GITHUB_SHA=B, GITHUB_RUN_ID='42', ECR_REGISTRY=REGISTRY,
+                       GITHUB_REF='refs/heads/release', GITHUB_SHA=B, GITHUB_RUN_ID='42', ECR_REGISTRY=REGISTRY,
                        IMAGE_SERVICE='frontend', IMAGE_REF=receipt()['image'], IMAGE_DIGEST=DIGEST)
             subprocess.run([sys.executable, str(script), 'record', '--directory', directory], env=env, check=True)
             record = json.loads((Path(directory) / 'frontend.json').read_text(encoding='utf-8'))
@@ -568,10 +568,10 @@ class WorkflowBoundaryTests(unittest.TestCase):
                 self.assertIs(concurrency.get('cancel-in-progress', False), False)
 
     def test_promotion_runs_only_after_main_publication_and_all_checks(self):
-        context = {'github.event_name': 'push', 'github.ref': 'refs/heads/main',
+        context = {'github.event_name': 'push', 'github.ref': 'refs/heads/release',
                    'needs.ci-gate.result': 'success', 'needs.build-push.result': 'success',
                    'needs.deploy-approval.result': 'success',
-                   'needs.changes.outputs.services': '["frontend"]', 'vars.AWS_CI_ROLE_ARN': 'configured'}
+                   'needs.changes.outputs.services': '["frontend"]', 'vars.RELEASE_AWS_CI_ROLE_ARN': 'configured'}
         cases = [(context, True)]
         for key, value in [('github.event_name', 'pull_request'), ('github.event_name', 'workflow_dispatch'),
                            ('github.ref', 'refs/heads/feature'), ('needs.ci-gate.result', 'failure'),
@@ -582,7 +582,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
                            ('needs.deploy-approval.result', 'skipped'),
                            ('needs.deploy-approval.result', 'failure'),
                            ('needs.deploy-approval.result', 'cancelled'),
-                           ('vars.AWS_CI_ROLE_ARN', '')]:
+                           ('vars.RELEASE_AWS_CI_ROLE_ARN', '')]:
             cases.append((dict(context, **{key: value}), False))
         expression = self.jobs['gitops-pr']['if']
         def evaluate(node):
@@ -623,7 +623,7 @@ class RealGitHistoryTests(unittest.TestCase):
             def git(*args):
                 return subprocess.run(['git', '-C', directory, *args], check=True, capture_output=True,
                                       text=True, encoding='utf-8').stdout.strip()
-            git('init', '-b', 'main')
+            git('init', '-b', 'release')
             git('-c', 'user.name=CI test', '-c', 'user.email=ci@example.invalid', 'commit', '--allow-empty', '-m', 'base')
             old = git('rev-parse', 'HEAD')
             git('-c', 'user.name=CI test', '-c', 'user.email=ci@example.invalid', 'commit', '--allow-empty', '-m', 'next')

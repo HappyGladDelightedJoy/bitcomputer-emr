@@ -30,7 +30,7 @@ class FakeActions:
 
     def add(self, run_id, result='failure', gate='success', attempt=1, **changes):
         run = dict(id=run_id, run_number=run_id, run_attempt=attempt, status='completed', conclusion=result,
-                   path=self.profile['path'], event=self.profile['event'], head_branch='main',
+                   path=self.profile['path'], event=self.profile['event'], head_branch='release',
                    repository={'full_name': self.repo}, head_repository={'full_name': self.repo},
                    head_sha='a' * 40, created_at='2026-09-07T12:00:00Z')
         run.update(changes)
@@ -237,7 +237,7 @@ class ActionsBoundaryTests(unittest.TestCase):
                 patch.object(self.api, 'request') as request:
             self.api.rerun(self.run, job)
         request.assert_called_once_with('POST', 'actions/jobs/302/rerun')
-        for method, path in [('POST', 'actions/runs/3/rerun'), ('PATCH', 'git/refs/heads/main'), ('POST', 'pulls')]:
+        for method, path in [('POST', 'actions/runs/3/rerun'), ('PATCH', 'git/refs/heads/release'), ('POST', 'pulls')]:
             with self.assertRaises(ValueError):
                 self.api.request(method, path)
 
@@ -287,12 +287,12 @@ class WorkflowBoundaryTests(unittest.TestCase):
     def test_manual_recovery_is_main_only_and_does_not_interpolate_input_in_shell(self):
         self.assertEqual(self.worker[True]['workflow_dispatch']['inputs']['run_id']['type'], 'string')
         job = self.worker['jobs']['recover']
-        self.assertIn("github.ref == 'refs/heads/main'", job['if'])
+        self.assertIn("github.ref == 'refs/heads/release'", job['if'])
         self.assertNotIn('${{ inputs.', job['steps'][-1]['run'])
 
 
 class ManualRecoveryTests(unittest.TestCase):
-    def invoke(self, *, repo=EMR, ref='refs/heads/main', run_id='3'):
+    def invoke(self, *, repo=EMR, ref='refs/heads/release', run_id='3'):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'event.json'
             path.write_text(json.dumps({'repository': {'full_name': repo}, 'inputs': {'run_id': run_id}}))

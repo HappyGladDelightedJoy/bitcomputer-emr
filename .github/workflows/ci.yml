@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [release]
   pull_request:
   workflow_dispatch:
 
@@ -493,18 +493,18 @@ jobs:
       # 로그에 남아야 한다.
       - id: gate
         run: |
-          if [ -n "${{ vars.AWS_CI_ROLE_ARN }}" ]; then
+          if [ -n "${{ vars.RELEASE_AWS_CI_ROLE_ARN }}" ]; then
             echo "push=true" >> "$GITHUB_OUTPUT"
           else
             echo "push=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::push NOT_RUN - vars.AWS_CI_ROLE_ARN 미설정. 빌드와 스캔만 수행한다."
+            echo "::notice::push NOT_RUN - vars.RELEASE_AWS_CI_ROLE_ARN 미설정. 빌드와 스캔만 수행한다."
           fi
 
       - name: AWS 자격 (OIDC)
         if: steps.gate.outputs.push == 'true'
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a  # v4
         with:
-          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          role-to-assume: ${{ vars.RELEASE_AWS_CI_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - id: ecr
@@ -738,11 +738,11 @@ jobs:
     if: >-
       always()
       && github.event_name == 'push'
-      && github.ref == 'refs/heads/main'
+      && github.ref == 'refs/heads/release'
       && needs.ci-gate.result == 'success'
       && needs.build-push.result == 'success'
       && needs.changes.outputs.services != '[]'
-      && vars.AWS_CI_ROLE_ARN != ''
+      && vars.RELEASE_AWS_CI_ROLE_ARN != ''
     runs-on: ubuntu-latest
     # APPROVAL_TIMEOUT_MINUTES(기본 60분)보다 길게 잡는다. 스크립트가 먼저 시간
     # 초과로 끝나면서 이슈를 닫고 이유를 남긴다. 무한정 기다리는 잡은 없다.
@@ -786,12 +786,12 @@ jobs:
     if: >-
       always()
       && github.event_name == 'push'
-      && github.ref == 'refs/heads/main'
+      && github.ref == 'refs/heads/release'
       && needs.ci-gate.result == 'success'
       && needs.build-push.result == 'success'
       && needs.deploy-approval.result == 'success'
       && needs.changes.outputs.services != '[]'
-      && vars.AWS_CI_ROLE_ARN != ''
+      && vars.RELEASE_AWS_CI_ROLE_ARN != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -852,7 +852,7 @@ jobs:
         if: steps.decision.outputs.allowed == 'true'
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a  # v4
         with:
-          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          role-to-assume: ${{ vars.RELEASE_AWS_CI_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
       - id: ecr
         name: ECR 주소 확인

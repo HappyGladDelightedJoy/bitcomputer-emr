@@ -19,7 +19,7 @@ ENV = {
     'GITHUB_RUN_ID': '99',
     'GITHUB_RUN_ATTEMPT': '2',
     'GITHUB_ACTOR': 'requester',
-    'GITHUB_REF_NAME': 'main',
+    'GITHUB_REF_NAME': 'release',
     'GITHUB_SERVER_URL': 'https://github.com',
     'DEPLOY_APPROVERS': 'requester, reviewer, second',
     'APPROVAL_SERVICES': '["spring-boot","seeder"]',
@@ -240,9 +240,9 @@ class WorkflowWiringTests(unittest.TestCase):
     def test_the_gate_runs_only_on_a_main_push_with_the_pipeline_configured(self):
         condition = ' '.join(self.jobs['deploy-approval']['if'].split())
         self.assertIn("github.event_name == 'push'", condition)
-        self.assertIn("github.ref == 'refs/heads/main'", condition)
+        self.assertIn("github.ref == 'refs/heads/release'", condition)
         # 설정이 없는 환경(포크, 변수 미설정)에서는 배포 자체가 없으므로 게이트도 쉰다.
-        self.assertIn("vars.AWS_CI_ROLE_ARN != ''", condition)
+        self.assertIn("vars.RELEASE_AWS_CI_ROLE_ARN != ''", condition)
         self.assertIn("needs.build-push.result == 'success'", condition)
 
     def test_the_gate_cannot_wait_forever(self):
